@@ -1,0 +1,240 @@
+#!/usr/bin/env node
+// Design Board 命令行：Agent 通过它操作 app。读写都走 app 的接口（写入由 app 校验、记历史），不直接碰设计稿文件
+import { execFileSync } from 'node:child_process';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { dirname, join, resolve } from 'node:path';
+
+const ROOT = resolve(dirname(realpathSync(fileURLToPath(import.meta.url))), '..');
+const PROJECTS = join(ROOT, 'projects');
+const URL_ = 'http://localhost:5199';
+const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const [cmd, ...args] = process.argv.slice(2);
+
+// Agent 接入：把 skill/design-board 软链到各 Agent 的 skills 目录，改仓库里的 SKILL.md 就自动生效
+const SKILL = join(ROOT, 'skill', 'design-board');
+const AGENTS = [
+  ['Claude Code', join(homedir(), '.claude', 'skills'), join(homedir(), '.claude')],
+  ['Codex', join(homedir(), '.codex', 'skills'), join(homedir(), '.codex')],
+  // 新版 Antigravity 读 ~/.gemini/config/skills；Gemini CLI 读 ~/.gemini/skills
+  ['Antigravity', join(homedir(), '.gemini', 'config', 'skills'), join(homedir(), '.gemini', 'antigravity')],
+  ['Gemini CLI', join(homedir(), '.gemini', 'skills'), join(homedir(), '.gemini')],
+];
+const BIN = join(homedir(), '.local', 'bin', 'dboard');
+const cliOk = () => existsSync(BIN) && readFileSync(BIN, 'utf8').includes(join(ROOT, 'bin', 'dboard.mjs'));
+const linked = (dir) => {
+  try {
+    return realpathSync(join(dir, 'design-board')) === realpathSync(SKILL);
+  } catch {
+    return false;
+  }
+};
+
+const die = (m) => {
+  console.error(m);
+  process.exit(1);
+};
+const projectIds = () => readdirSync(PROJECTS).filter((d) => existsSync(join(PROJECTS, d, 'project.json')));
+const need = (p) => {
+  if (!p) die('缺少项目 id，先跑 dboard projects');
+  if (!projectIds().includes(p)) die(`没有项目 ${p}，可选：${projectIds().join(', ')}`);
+  return p;
+};
+const SHOT = 'http://127.0.0.1:5198'; // app 内置截图服务（app/shot.swift），没有 app 时退回本机 Chrome
+const viaApp = async () => fetch(`${SHOT}/ping`).then((r) => r.ok, () => false);
+const chrome = (a) => {
+  if (!existsSync(CHROME)) die('截图需要打开 Design Board app（或本机装有 Google Chrome）');
+  return execFileSync(CHROME, ['--headless', '--hide-scrollbars', '--virtual-time-budget=5000', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+};
+const call = async (path) => {
+  const r = await fetch(`${SHOT}${path}`, { headers: { 'X-Design-Board': '1' } }).then((x) => x.json());
+  if (r.error) die(r.error);
+  return r;
+};
+const alive = async () => {
+  try {
+    await fetch(URL_);
+  } catch {
+    die('Design Board 没在运行：请打开 Design Board app');
+  }
+};
+// 谁在改：显示在 app 的历史里。--by 优先，其次按环境变量猜
+const flags = {};
+const pos = [];
+for (let i = 0; i < args.length; i++) {
+  const a = args[i];
+  if (a === '-m') flags.summary = args[++i];
+  else if (a.startsWith('--')) flags[a.slice(2)] = args[++i];
+  else pos.push(a);
+}
+const env = process.env;
+const by = flags.by ?? env.DBOARD_AGENT ?? (env.CLAUDECODE ? 'Claude Code' : env.CODEX_SANDBOX || env.CODEX_HOME || env.CODEX_MANAGED_BY_NPM ? 'Codex' : env.ANTIGRAVITY_AGENT || /antigravity/i.test(env.TERM_PROGRAM ?? '') ? 'Antigravity' : 'Agent');
+const api = async (path, data) => {
+  await alive();
+  const r = await fetch(`${URL_}/__api${path}`, data ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ by, ...data }) } : undefined).then((x) => x.json());
+  if (r?.error) die([r.error, ...(r.details ?? []).map((d) => `  ${d}`)].join('\n'));
+  return r;
+};
+const stdin = async () => {
+  if (process.stdin.isTTY) die('从标准输入传入操作脚本，例如：dboard design <项目> -m "说明" <<\'OPS\' … OPS');
+  let s = '';
+  for await (const c of process.stdin) s += c;
+  if (!s.trim()) die('标准输入是空的');
+  return s;
+};
+
+const HELP = `dboard — 操作 Design Board app 的命令行（需要 app 开着）
+
+设计稿是和 Pen 一样的图层（节点树）：frame / text / rectangle / ellipse / path / svg，
+画板就是页面里的顶层 frame。读用 tree / get，改用 design 跑一段操作脚本。
+
+查看
+  dboard projects                         项目列表（可改 / 只读）
+  dboard boards <项目> [关键字]            画板：id  尺寸  页面 / 标题
+  dboard tree <项目> [画板或节点id] [--depth N]   节点树：一行一个节点，带 id、尺寸、布局、样式
+  dboard get <项目> <节点id>               节点完整 JSON（含子节点）
+  dboard vars <项目>                      风格维度和变量（颜色、圆角、字体…）
+  dboard components <项目>                组件库：组件 id、名称、实例数
+  dboard shot <项目> <画板> [out.png] [--theme mode=dark]   截图，打印图片路径（不写 --theme 就是默认风格）
+  dboard comments <项目> [画板]            用户批注（坐标是画板内像素）
+  dboard history <项目>                    改动历史
+
+修改（操作脚本从标准输入传入；-m 写这次改了什么，显示在 app 的历史里）
+  dboard design <项目> -m "…" <<'OPS'
+    U("ab12c", { content: "新文字", fill: "#18191c" })     更新属性（值写 null 删掉属性）
+    const card = I("ab12c", { type: "frame", layout: "vertical", gap: 8, padding: 16, children: [ … ] })
+    I(page("01 登录"), { id: "login", name: "01 登录页", width: 1440, height: 900, … })   新建画板
+    R(id, 节点) 整个替换 · D(id) 删除（画板也是） · M(id, 新父, 位置?) 移动 · M(画板, page("页面")) 换页面
+    C(id, 新父, 覆盖属性?) 复制 · G(id) 读 · V({ brand: "#00aeec" }) 变量 · P("旧页名", "新页名") · log(…)
+    组件：U(id, { reusable: true }) 设为组件；I(父, { type: "ref", ref: 组件id }) 放实例
+          U("实例id/组件内id", { content: "保存" }) 改实例里的节点（只记在这个实例上）；改组件本身则所有实例跟着变
+    风格：T({ mode: ["light", "dark"] }) 设维度；V({ text: { type: "color", value: [{ value: "#111", theme: { mode: "light" } }, { value: "#eee", theme: { mode: "dark" } }] } })
+          节点写 theme: { mode: "dark" } 固定用某套风格
+  OPS
+  dboard revert <项目> [历史id]            撤销最近一次（或撤到某条历史之前）
+  dboard new-project <id> <名称>
+
+app
+  dboard open <项目> [画板或节点id]        让 app 跳到这里
+  dboard install · dboard status         安装命令和 skill / 查看安装状态
+
+每次修改都由 app 先校验节点结构、渲染改到的画板，不通过不会写入。--by <名字> 指定显示的改动者。`;
+
+const design = async (p) => api(`/design?p=${p}`);
+switch (cmd) {
+  case 'projects':
+    for (const x of await api('/projects')) console.log(`${x.id}\t${x.name}\t${x.editable ? '可改' : '只读'}`);
+    break;
+  case 'boards': {
+    const [p, kw] = pos;
+    for (const pg of (await design(need(p))).pages)
+      for (const b of pg.boards) if (!kw || pg.name.includes(kw) || b.title.includes(kw) || b.id.includes(kw)) console.log(`${b.id}\t${b.w}x${b.h}\t${pg.name} / ${b.title}`);
+    break;
+  }
+  case 'tree': {
+    const [p, id] = pos;
+    const r = await api(`/tree?${new URLSearchParams({ p: need(p), ...(id ? { id } : {}), ...(flags.depth ? { depth: flags.depth } : {}) })}`);
+    console.log(r.board && r.board !== id ? `# 在画板 ${r.board} 里\n${r.text}` : r.text);
+    break;
+  }
+  case 'get': {
+    const [p, id] = pos;
+    const r = await api(`/node?${new URLSearchParams({ p: need(p), id: id ?? '' })}`);
+    console.log(JSON.stringify(r.node, null, 1));
+    break;
+  }
+  case 'vars': {
+    const d = await design(need(pos[0]));
+    console.log(JSON.stringify({ themes: d.themes, vars: d.vars }, null, 1));
+    break;
+  }
+  case 'components': {
+    const list = await api(`/components?p=${need(pos[0])}`);
+    if (!list.length) console.log('还没有组件。给节点加 reusable: true 就成了组件，组件统一放在「组件库」页面');
+    for (const c of list) console.log(`${c.id}\t${c.name}\t${c.uses} 处实例\t${c.page} / ${c.board}`);
+    break;
+  }
+  case 'design': {
+    const r = await api('/design', { p: need(pos[0]), summary: flags.summary, code: await stdin() });
+    for (const l of r.log ?? []) console.log(l);
+    console.log(r.note ?? `已改 ${r.boards.length > 6 ? `${r.boards.slice(0, 6).join(', ')} 等 ${r.boards.length} 块画板` : r.boards.join(', ')}（app 已校验并记入历史 ${r.history}，窗口会自动刷新；不满意可以 dboard revert）`);
+    break;
+  }
+  case 'shot': {
+    const [p, id, out] = pos;
+    const d = await design(need(p));
+    const theme = Object.fromEntries((flags.theme ?? '').split(',').filter(Boolean).map((x) => x.split(/[=:]/)));
+    for (const [k, v] of Object.entries(theme)) if (!d.themes[k]?.includes(v)) die(`没有风格 ${k}=${v}，可选：${Object.entries(d.themes).map(([a, vs]) => `${a}=${vs.join('|')}`).join('，') || '（这个项目没设风格）'}`);
+    const look = Object.entries(theme).map(([k, v]) => `${k}:${v}`).join(',');
+    const b = d.pages.flatMap((pg) => pg.boards).find((x) => x.id === id) ?? die(`项目 ${p} 里没有画板 ${id}，用 dboard boards ${p} 查`);
+    const file = resolve(out ?? join(ROOT, 'shots', p, `${id}${look && `@${Object.values(theme).join('-')}`}.png`));
+    mkdirSync(dirname(file), { recursive: true });
+    const url = `${URL_}/?p=${p}&board=${id}${look && `&theme=${encodeURIComponent(look)}`}`;
+    if (await viaApp()) await call(`/shot?${new URLSearchParams({ url, w: b.w, h: b.h, scale: 1, out: file })}`);
+    else chrome([`--window-size=${b.w},${b.h}`, '--force-device-scale-factor=1', `--screenshot=${file}`, url]);
+    console.log(file);
+    break;
+  }
+  case 'comments': {
+    const [p, id] = pos;
+    await alive();
+    const list = (await fetch(`${URL_}/__comments?p=${need(p)}`).then((x) => x.json())).filter((c) => !id || c.board === id);
+    if (!list.length) console.log('没有批注');
+    for (const c of list) console.log(`${c.id}\t${c.board}\t(${Math.round(c.x)}, ${Math.round(c.y)})\t${c.text}`);
+    break;
+  }
+  case 'history': {
+    const h = await api(`/history?p=${need(pos[0])}`);
+    if (!h.length) console.log('还没有改动记录');
+    for (const x of h) console.log(`${x.id}\t${new Date(x.at).toLocaleString('zh-CN')}\t${x.by}\t${x.summary}${x.boards.length ? `\t[${x.boards.join(', ')}]` : ''}`);
+    break;
+  }
+  case 'revert': {
+    const r = await api('/revert', { p: need(pos[0]), id: pos[1] });
+    console.log(`已撤销 ${r.count} 次改动`);
+    break;
+  }
+  case 'new-project': {
+    const [id, name] = pos;
+    await api('/project/create', { id, name: name ?? id });
+    console.log(`已新建项目 ${id}`);
+    break;
+  }
+  case 'open':
+    await api('/focus', { p: need(pos[0]), id: pos[1] });
+    execFileSync('open', ['-a', 'Design Board']);
+    break;
+  case 'install': {
+    // 命令行：~/.local/bin/dboard 包一层，用 Design Board 自带的 Node，机器上不装 Node 也能用
+    const node = existsSync(join(ROOT, 'node')) ? join(ROOT, 'node') : process.execPath;
+    mkdirSync(dirname(BIN), { recursive: true });
+    rmSync(BIN, { force: true });
+    writeFileSync(BIN, `#!/bin/sh\nexec "${node}" "${join(ROOT, 'bin', 'dboard.mjs')}" "$@"\n`, { mode: 0o755 });
+    console.log(`dboard\t已安装\t${BIN}`);
+    for (const [name, dir, home] of AGENTS) {
+      if (!existsSync(home)) {
+        console.log(`${name}\t未检测到\t${join(dir, 'design-board')}`);
+        continue;
+      }
+      const dst = join(dir, 'design-board');
+      mkdirSync(dir, { recursive: true });
+      if (!linked(dir)) {
+        if (existsSync(dst) || lstatSync(dst, { throwIfNoEntry: false })) {
+          if (!lstatSync(dst).isSymbolicLink()) die(`${dst} 已存在且不是软链，先手动处理`);
+          rmSync(dst);
+        }
+        symlinkSync(SKILL, dst);
+      }
+      console.log(`${name}\t已安装\t${dst}`);
+    }
+    break;
+  }
+  case 'status':
+    console.log(`dboard\t${cliOk() ? '已安装' : '未安装'}\t${BIN}\tfound`);
+    // 第 4 列：这台机器上有没有这个 Agent（看它的配置目录在不在）
+    for (const [name, dir, home] of AGENTS) console.log(`${name}\t${linked(dir) ? '已安装' : '未安装'}\t${join(dir, 'design-board')}\t${existsSync(home) ? 'found' : 'missing'}`);
+    break;
+  default:
+    console.log(HELP);
+}

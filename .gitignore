@@ -1,0 +1,5 @@
+node_modules/
+shots/
+app/.cache/
+/dist
+projects/

@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Design Board</title>
+    <script>
+      // 记下画板渲染错误，给 app 的渲染检查（dboard 写入前校验）读
+      addEventListener('error', (e) => (window.__boardError ??= String(e.message || e.error)));
+      addEventListener('unhandledrejection', (e) => (window.__boardError ??= String(e.reason?.message ?? e.reason)));
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./main.tsx"></script>
+  </body>
+</html>

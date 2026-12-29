@@ -1,0 +1,4 @@
+{
+ "vars": { "brand": { "type": "color", "value": "#00aeec" }, "text": { "type": "color", "value": "#18191c" } },
+ "pages": [{ "name": "00 开始", "boards": ["home"] }]
+}

@@ -1,0 +1,24 @@
+{
+  "name": "design-board",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "ops": "esbuild ops.ts --bundle --platform=node --format=esm --target=node22 --log-level=warning --outfile=app/.cache/ops.mjs",
+    "dev": "npm run ops && vite",
+    "test": "npm run ops && esbuild serve.ts --bundle --platform=node --format=esm --target=node22 --log-level=warning --outfile=app/.cache/server.mjs && node --test",
+    "app": "sh app/build.sh"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.7.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.2",
+    "vite": "^5.4.21"
+  }
+}

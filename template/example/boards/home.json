@@ -1,0 +1,10 @@
+{
+ "id": "home", "type": "frame", "name": "01 第一块画板", "width": 1440, "height": 900, "fill": "#f4f5f7",
+ "layout": "vertical", "alignItems": "center", "justifyContent": "center", "gap": 16,
+ "children": [
+  { "id": "title", "type": "text", "content": "你好，Design Board", "fontSize": 40, "fontWeight": "600", "fill": "$text" },
+  { "id": "desc", "type": "text", "content": "让 Agent 用 dboard 画设计稿；你在这里看、批注、直接改属性", "fontSize": 16, "fill": "#61666d" },
+  { "id": "cta", "type": "frame", "layout": "horizontal", "padding": [10, 20], "cornerRadius": 8, "fill": "$brand",
+   "children": [{ "id": "cta-t", "type": "text", "content": "开始", "fontSize": 14, "fontWeight": "500", "fill": "#ffffff" }] }
+ ]
+}

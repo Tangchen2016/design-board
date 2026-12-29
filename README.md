@@ -1,0 +1,351 @@
+# Design Board
+
+**面向人机协作的 macOS 原生图层式产品设计稿工具**（兼容 Pen 节点树格式）。
+
+在 Design Board 里，设计稿不是黑盒二进制文件，而是结构清晰、可版本控制的 JSON 图层树。**你**负责在原生桌面端浏览、批注、演示与细节微调；**AI Agent**（Claude Code、Codex、Antigravity、Gemini CLI 等）通过 `dboard` 命令行与声明式操作脚本批量出图、改稿和处理批注——每一次修改都经过结构校验、真实渲染探针检查并记入历史，支持一键撤销。
+
+---
+
+## 目录
+
+- [核心特性](#核心特性)
+- [架构概览](#架构概览)
+- [快速开始](#快速开始)
+- [接入 AI Agent](#接入-ai-agent)
+- [dboard 命令行与操作脚本](#dboard-命令行与操作脚本)
+- [设计稿格式与数据目录](#设计稿格式与数据目录)
+- [快捷键](#快捷键)
+- [源码结构](#源码结构)
+- [安全与稳定性设计](#安全与稳定性设计)
+- [开发与测试](#开发与测试)
+
+---
+
+## 核心特性
+
+- **Pen 式图层节点树**
+  - 每块画板都是一棵声明式节点树，支持 `frame`、`text`、`rectangle`、`ellipse`、`path`、`svg` 及组件实例 `ref`。
+  - 原生支持 Auto Layout（水平/垂直排列、`gap`、`padding`、`alignItems`、`justifyContent`、`fill_container` / `fit_content` 以及容器内绝对定位）、圆角、多边描边、虚线、阴影、CSS 渐变与图片填充。
+- **人机协作闭环**
+  - 画布上按 `C` 即可在任意坐标留下批注，随后一句「处理一下批注」交由 Agent 定位并修改。
+  - Agent 的修改经由本地服务统一写入，自动刷新窗口并跳转到受影响的画板，同时在「历史」面板中展示修改者与摘要（每个项目保留最近 100 条），支持随时一键撤销（`⌘Z` 或 `dboard revert`）。
+- **组件库与实例覆写**
+  - 任意节点标记 `reusable: true` 即成为组件，在画板中以 `{ "type": "ref", "ref": "<组件id>" }` 放置实例。
+  - 修改组件本体自动同步全部实例；修改实例内部子节点（`实例id/组件内id`）仅记录在该实例的 `descendants` 覆写中。
+  - 删除仍被实例引用的组件会被拦截，支持通过 `X(实例id)` 解除关联还原为普通节点。
+- **设计变量与多套风格（Themes）**
+  - 支持定义多维风格（如 `mode: ["light", "dark"]`）与按风格分值的变量（如 `$canvas`、`$text`、`$brand`）。
+  - 底部工具栏实时切换风格预览；单块画板或节点也可通过 `theme` 属性锁定特定风格；截图支持 `--theme mode=dark` 按风格导出。
+- **画布检视、微调、演示与导出**
+  - 支持双击直接编辑文字、拖拽调整图层顺序、右侧属性面板即时修改布局/样式/颜色，所有手动微调同样纳入历史与 `⌘Z` 撤销。
+  - 按住 `Alt` 测量元素间距；提供浅灰 / 近白 / 深色三种画布背景；内置全屏演示模式（`P`）与 1x / 2x / 3x PNG 导出。
+- **轻量原生 macOS 桌面应用**
+  - Swift + `WKWebView` 原生外壳，支持多窗口同时打开多个项目（`⌘N`）。
+  - 安装包极致精简（约 1.5 MB）：不打入 `node_modules` 与 Node 二进制，首次启动自动从 `nodejs.org` 下载固定版本 Node（`v22.22.3`）并校验 SHA-256。
+  - 后台服务（`5199`）常驻与健康看护（断线自动重启），内置无头 `WKWebView` 截图与渲染校验服务（`5198`）。
+
+---
+
+## 架构概览
+
+```mermaid
+flowchart LR
+  User["用户（Design Board.app）"] -->|"浏览 / 批注 / 属性微调 / ⌘Z"| WebUI["WKWebView 前端<br/>(画布 / 图层 / 属性 / 历史)"]
+  Agent["AI Agent<br/>(Claude Code / Codex / Antigravity / Gemini CLI)"] -->|"dboard CLI + 操作脚本"| CLI["bin/dboard.mjs"]
+
+  WebUI <-->|"HTTP /__api & /__poll (5199)"| Server["本地服务 server.ts / server.mjs<br/>(来源校验 + 串行写入队列)"]
+  CLI <-->|"HTTP /__api (5199)"| Server
+
+  Server -->|"受限子进程<br/>node --permission"| Ops["ops.ts / doc.ts<br/>(执行操作脚本 + 结构校验)"]
+  Server -->|"原子写入 & 历史回滚"| Store["store.ts<br/>(projects/ 设计稿目录)"]
+  Server -->|"渲染探针 / 截图<br/>X-Design-Board (5198)"| Shot["app/shot.swift<br/>(内置 WKWebView 截图服务)"]
+```
+
+每次通过 `dboard design` 或右侧属性面板写入时，链路如下：
+
+1. **隔离执行**：操作脚本在独立的受限 Node 子进程（`--permission`）中运行，只能读取当前项目目录，禁止写盘或拉起子进程。
+2. **结构校验**：`doc.ts` 校验节点树结构、组件引用完整性、变量与主题合法性；单段脚本要么全部生效，要么整体失败。
+3. **渲染校验**：`store.ts` 写入变更后调用内置截图服务对受影响画板做渲染探针检查，若渲染异常则自动回滚为修改前状态。
+4. **历史与推送**：校验通过后将变更前后的文件内容写入 `.history.json`，并通过 `/__poll` 通知所有已打开的窗口刷新并高亮定位。
+
+---
+
+## 快速开始
+
+### 环境要求
+
+- **操作系统**：macOS（支持 Apple Silicon 与 Intel）
+- **开发 / 构建依赖**：
+  - Node.js 22+（操作脚本隔离依赖 `--permission` 标志）
+  - pnpm（或 npm）
+  - Xcode Command Line Tools（用于 `swiftc` 编译 macOS 原生外壳）
+
+### 1. 本地开发模式
+
+```bash
+git clone git@github.com:Tangchen2016/design-board.git
+cd design-board
+pnpm install
+pnpm dev
+```
+
+启动后访问 `http://localhost:5199` 即可在浏览器中查看和调试（开发模式下直接读写仓库的 `projects/` 目录）。
+
+### 2. 构建并运行 macOS App
+
+```bash
+pnpm app
+# 等价于 sh app/build.sh
+```
+
+脚本会依次编译 Swift 原生外壳、构建前端静态资源、通过 `esbuild` 打包单文件服务端与脚本执行器，并生成应用图标，最终输出到：
+
+```text
+~/Applications/Design Board.app
+```
+
+首次启动 App 时会自动下载并校验固定版本的 Node 运行时到 `~/Library/Application Support/Design Board/runtime/node`，并在默认设计稿目录 `~/Design Board`（可在 App 设置中切换）初始化示例项目和 `AGENTS.md`。
+
+### 3. 打包分发 DMG（可选）
+
+```bash
+sh app/dmg.sh
+```
+
+会在 `dist/` 目录生成 `DesignBoard-<日期>-<commit>.dmg`：
+- 默认打未签名本地安装包；通过环境变量 `SIGN_ID="Developer ID Application: Your Name (TEAMID)"` 可启用 hardened runtime 签名；
+- 启用签名且钥匙串中已配置公证凭据（默认 profile 名为 `design-board`，可通过 `NOTARY_PROFILE` 覆盖）时，会自动完成 Apple 公证与装订（staple）。
+
+---
+
+## 接入 AI Agent
+
+Design Board 内置对主流本地编码 Agent 的一键接入，将 `dboard` 安装到 `~/.local/bin/dboard`，并将仓库内的 [`skill/design-board`](skill/design-board/SKILL.md) 软链到各 Agent 的 Skills 目录：
+
+| Agent | Skill 目录 |
+| --- | --- |
+| Claude Code | `~/.claude/skills/design-board` |
+| Codex | `~/.codex/skills/design-board` |
+| Antigravity | `~/.gemini/config/skills/design-board` |
+| Gemini CLI | `~/.gemini/skills/design-board` |
+
+### 安装方式
+
+- **方式一（推荐）**：打开 Design Board App，按 `⌘,` 进入 **设置 → Agent**，点击「一键安装到全部 Agent」。
+- **方式二（命令行）**：
+  ```bash
+  node bin/dboard.mjs install
+  dboard status
+  ```
+
+> `dboard` 包装脚本会自动优先使用 Design Board 内置下载的 Node 运行时，即使系统 PATH 未安装 Node 也能正常执行；App 升级后 Skill 和命令也会自动同步更新。
+
+### 常用协作提示词
+
+接入后，在任意项目里都可以直接对 Agent 说：
+
+- **新增画板**：「在设计稿 `example` 项目的「主界面」页加一块画板，展示登录空状态与错误提示」
+- **修改画板**：「改一下设计稿 `example` 的首页画板，把顶栏高度调到 44 并加大搜索框圆角」
+- **处理批注**：「处理一下设计稿 `example` 的批注」
+- **视觉自检**：「检查设计稿 `example` 这一页有没有没对齐、文字溢出或异常折行的地方并修掉」
+- **照图还原**：「照这张截图在设计稿 `example` 的首页画一块高保真画板」
+
+---
+
+## `dboard` 命令行与操作脚本
+
+所有读写均通过本地 Design Board 服务（`http://localhost:5199`）完成，**请始终通过 `dboard` 操作设计稿，不要直接手改 JSON 文件**。
+
+### 常用命令
+
+```bash
+# ── 查看与检查 ────────────────────────────────────────────────
+dboard projects                                # 列出所有项目
+dboard boards <项目> [关键字]                   # 列出画板（id / 尺寸 / 页面与标题）
+dboard tree <项目> [画板或节点id] [--depth N]   # 紧凑输出节点树
+dboard get <项目> <节点id>                      # 查看节点完整 JSON
+dboard vars <项目>                             # 查看风格维度与变量定义
+dboard components <项目>                       # 查看组件库与各组件实例数
+dboard shot <项目> <画板> [out.png] [--theme mode=dark]  # 截图并输出 PNG 路径
+dboard comments <项目> [画板]                   # 查看用户留下的批注与画板坐标
+dboard history <项目>                          # 查看改动历史
+
+# ── 修改与版本回退 ────────────────────────────────────────────
+dboard design <项目> -m "改动摘要" <<'OPS'      # 执行一段原子操作脚本
+  ...
+OPS
+dboard revert <项目> [历史id]                   # 撤销最近一次或回退到指定历史之前
+dboard new-project <id> [名称]                 # 创建新项目
+
+# ── App 联动与环境管理 ────────────────────────────────────────
+dboard open <项目> [画板或节点id]               # 唤起 App 并聚焦到指定画板或节点
+dboard install                                 # 安装 dboard 命令与各 Agent Skill
+dboard status                                  # 查看命令与各 Agent 接入状态
+```
+
+> 可通过 `--by <名字>` 或环境变量 `DBOARD_AGENT` 指定历史记录中显示的改动者；未指定时会自动识别 `Claude Code`、`Codex`、`Antigravity` 等环境。
+
+### 操作脚本原语
+
+`dboard design` 从标准输入接收一段 JavaScript 操作脚本（语义对标 Pen 的 `batch_design`），整段脚本原子生效：
+
+| 原语 | 说明 |
+| --- | --- |
+| `I(parentId, node, index?)` | 插入节点（支持嵌套 `children`）并返回新 `id`；传 `page("页面名")` 可新建画板 |
+| `U(id, props)` | 合并更新节点属性；属性值为 `null` 表示删除该属性；支持 `"实例id/组件内id"` 覆写实例节点 |
+| `R(id, node)` | 整体替换节点（保留原 `id` 与在父容器中的位置） |
+| `D(id)` | 删除节点；传入画板 `id` 则删除整块画板 |
+| `M(id, newParentId, index?)` | 移动节点顺序或跨容器移动；`M(画板id, page("目标页"), index?)` 调整画板归属与顺序 |
+| `C(id, newParentId, overrides?)` | 深拷贝节点或画板，并可附加覆盖属性，返回新 `id` |
+| `G(id)` | 读取节点当前数据 |
+| `V({ name: value })` | 新增或更新设计变量（支持按风格维度存多套值） |
+| `T({ axis: [values...] })` | 定义或更新风格维度（如 `T({ mode: ["light", "dark"] })`，首项为默认值） |
+| `P(oldName, newName)` | 重命名页面 |
+| `X(instanceId)` | 解除组件实例关联，展开为独立普通节点 |
+| `log(...)` | 输出调试日志到命令标准输出 |
+
+### 操作脚本示例
+
+```bash
+dboard design example -m "配置明暗变量并添加主操作按钮" <<'OPS'
+// 1. 定义风格维度与多主题颜色变量
+T({ mode: ["light", "dark"] })
+V({
+  brand: "#00aeec",
+  text: {
+    type: "color",
+    value: [
+      { value: "#18191c", theme: { mode: "light" } },
+      { value: "#e3e5e7", theme: { mode: "dark" } }
+    ]
+  }
+})
+
+// 2. 更新已有文本并插入带 Auto Layout 的按钮
+U("hero-title", { content: "欢迎使用 Design Board", fill: "$text", fontSize: 28 })
+const btn = I("hero-actions", {
+  type: "frame",
+  name: "主要按钮",
+  layout: "horizontal",
+  alignItems: "center",
+  padding: [10, 20],
+  cornerRadius: 8,
+  fill: "$brand",
+  children: [
+    { type: "text", content: "立即开始", fontSize: 14, fontWeight: "600", fill: "#ffffff" }
+  ]
+})
+log("已创建按钮:", btn)
+OPS
+```
+
+---
+
+## 设计稿格式与数据目录
+
+### 单个设计稿项目目录
+
+```text
+<projects>/<project-id>/
+├── project.json          # 项目元信息（{ "name": "项目名" }）
+├── design.json           # 页面编排（pages）、设计变量（vars）、风格维度（themes）
+├── boards/
+│   └── <board-id>.json   # 单块画板的完整节点树（顶层为固定宽高的 frame）
+├── images/               # 本地图片资源（节点中以 "images/x.png" 引用）
+├── comments.json         # 用户在画布留下的批注（{ id, board, x, y, text, at }）
+└── .history.json         # 改动历史（不纳入 git 追踪，记录前后文件内容快照）
+```
+
+### 运行态路径（打包 App）
+
+| 路径 | 用途 |
+| --- | --- |
+| `~/Applications/Design Board.app` | macOS 原生应用本体 |
+| `~/Library/Application Support/Design Board/config.json` | 配置文件（记录自定义设计稿目录路径） |
+| `~/Library/Application Support/Design Board/runtime/` | 同步后的运行目录、下载的 `node` 二进制与 `projects` 软链 |
+| `~/Design Board/` | 默认设计稿目录（可在设置中更改，首次启动自动生成 `example` 与 `AGENTS.md`） |
+| `~/Downloads/Design Board/` | App 内导出 PNG 的默认保存目录 |
+
+> 仓库仅包含工具代码与默认示例模板 [`template/example/`](template/example/)，本地 `projects/` 目录已加入 `.gitignore` 不会上传。开发模式下首次启动会自动用示例模板初始化本地 `projects/example/`。
+
+---
+
+## 快捷键
+
+### 画布视图
+
+| 快捷键 | 功能 |
+| --- | --- |
+| `V` | 选择工具 |
+| `C` | 批注工具（点击画板任意位置留言） |
+| `P` | 进入全屏演示模式 |
+| `双击文字` | 直接在画布上编辑文本内容 |
+| `按住 Alt` | 测量选中元素与周边元素的像素间距 |
+| `⌘Z` | 撤销上一次改动 |
+| `⌥↑` / `⌥↓` | 切换上一页 / 下一页 |
+| `⌘0` / `⇧1` | 缩放到 100% / 适应选中图层或画布 |
+| `⌘\` | 显示或隐藏左右侧边栏 |
+| `⌘N` | 新建窗口（多窗口独立查看不同项目） |
+| `⌘,` | 打开设置 |
+
+### 演示模式
+
+| 快捷键 | 功能 |
+| --- | --- |
+| `→` / `Space` | 下一块画板 |
+| `←` | 上一块画板 |
+| `Esc` | 退出演示模式 |
+
+---
+
+## 源码结构
+
+| 路径 | 职责 |
+| --- | --- |
+| `app/main.swift` | macOS 原生多窗口外壳、`WKWebView` 集成与原生消息桥接 |
+| `app/runtime.swift` | 运行时同步、Node 自动下载与 SHA-256 校验、后台服务保活与目录切换 |
+| `app/shot.swift` | 内置截图与渲染校验服务（`127.0.0.1:5198`，后台无头 `WKWebView`） |
+| `app/splash.swift` / `app/icon.swift` | 启动进度页与代码生成应用图标 |
+| `app/build.sh` / `app/dmg.sh` | App 构建脚本与签名/公证 DMG 打包脚本 |
+| `server.ts` / `serve.ts` | 本地 HTTP 接口（`5199`）、来源校验、受限脚本调度与 `/__poll` 变更通知 |
+| `store.ts` | 唯一写入口：串行队列、渲染探针验证、原子回滚与 `.history.json` 历史管理 |
+| `doc.ts` / `ops.ts` | 操作脚本引擎（`I/U/R/D/M/C/G/V/P/X/T`）、结构校验与受限子进程入口 |
+| `components.ts` | 组件收集、实例展开（`实例id/组件内id`）与引用统计（前后端共用） |
+| `pen-runtime.tsx` | Pen 节点树到 React DOM 的渲染引擎（含变量与多主题解析） |
+| `canvas.tsx` / `layers.tsx` / `inspect.tsx` | 无限画布交互、图层树、右侧属性检查面板 |
+| `panels.tsx` / `present.tsx` / `settings.tsx` / `help.tsx` | 历史/组件/批注面板、演示模式、设置与 Agent 接入界面 |
+| `bin/dboard.mjs` | `dboard` 命令行工具实现 |
+| `skill/design-board/SKILL.md` | 提供给 AI Agent 的 Design Board 规范与使用技能 |
+| `test/server.test.mjs` | 服务接口、安全边界、沙箱隔离与并发写入自动化测试 |
+
+---
+
+## 安全与稳定性设计
+
+- **跨站与 DNS Rebinding 防护**：`server.ts` 所有接口统一经 `use()` 校验 `Host`、`Origin` 与 `Sec-Fetch-Site`，拒绝任意第三方网页发起的跨站请求；内置截图服务强制要求自定义请求头 `X-Design-Board`。
+- **操作脚本权限沙箱**：不依赖不具备安全边界的纯 `node:vm`，而是将脚本放入 `node --permission` 独立子进程，仅授予当前项目目录只读权限并设置 10 秒超时强杀，从系统层阻止写文件、执行命令和跨项目读取；返回结果亦仅接受符合白名单路径的变更。
+- **并发与容错**：服务端通过串行锁（`serial`）排队处理写入，避免多个 Agent 并发修改互相覆盖；任何畸形 JSON 或损坏数据仅返回 4xx/5xx，不会导致常驻服务崩溃。
+- **短轮询代替 SSE**：页面与服务采用每秒 `/__poll` 增量拉取变更事件，避免浏览器/WebView 同域 6 条长连接限制导致多窗口卡死。
+
+---
+
+## 开发与测试
+
+```bash
+# TypeScript 类型检查
+npx tsc -p .
+
+# 运行自动化测试（临时端口 5399 + 临时目录，不影响本地项目）
+pnpm test
+
+# 构建 macOS App 并安装到 ~/Applications/Design Board.app
+pnpm app
+```
+
+自动化测试（[`test/server.test.mjs`](test/server.test.mjs)）覆盖以下场景：
+- 跨站 `Origin` / `Host` / `Sec-Fetch-Site` 拦截；
+- 畸形请求体、非法编码 URL 与损坏项目 JSON 容错；
+- 操作脚本尝试逃逸 `vm` 写文件、执行系统命令、越权读文件与死循环超时拦截；
+- 8 路并发写入不互相覆盖；
+- 非法主题维度与变量结构校验拦截；
+- `/__poll` 实时变更事件拉取。
