@@ -1,21 +1,22 @@
 // 图层格式（同 Pen）：design 记页面和变量，boards 存每块画板的节点树（纯内存执行，无文件系统依赖）
 // 改动统一走操作脚本（同 Pen 的 batch_design）：I 插入、U 更新、R 替换、D 删除、M 移动、C 复制、G 读取、V 变量、P 页面
 import { runInNewContext } from 'node:vm';
-import { collect, expand, find, type Themes, uses } from './components';
+import { buildCatalog, collect, expand, find, resolveComp, type Themes, uses } from './components';
 import type { OpChange } from './db';
 
 export type Node = { id: string; type: string; name?: string; children?: Node[]; [k: string]: unknown };
 export type Design = { vars?: Record<string, { type: string; value: unknown }>; themes?: Themes; pages: { name: string; boards: string[] }[] };
-export type ProjectSnapshot = { design: Design; boards: Record<string, Node> };
+export type SnapshotLibrary = { id: string; name?: string; boards: Record<string, Node> };
+export type ProjectSnapshot = { design: Design; boards: Record<string, Node>; libraries?: SnapshotLibrary[] };
 
 const TYPES = new Set(['frame', 'text', 'rectangle', 'ellipse', 'path', 'svg', 'ref']);
 const SIZE = (v: unknown) => v === undefined || typeof v === 'number' || v === 'fit_content' || v === 'fill_container';
 
-/** 结构校验：类型、尺寸取值、children 只在 frame 上、id 不重复；all 是整个项目的画板，用来查实例引用的组件 */
-export function validate(boards: Node[], all: Node[] = boards) {
+/** 结构校验：类型、尺寸取值、children 只在 frame 上、id 不重复；all 是整个项目的画板，libraries 是所属组绑定的外部组件库 */
+export function validate(boards: Node[], all: Node[] = boards, libraries: SnapshotLibrary[] = []) {
   const errs: string[] = [];
   const seen = new Set<string>();
-  const comps = collect(all);
+  const catalog = buildCatalog(all, libraries.map((l) => ({ id: l.id, name: l.name, roots: Object.values(l.boards) })));
   const walk = (n: Node, path: string) => {
     const at = `${path}/${n.id ?? '?'}`;
     if (typeof n.id !== 'string' || !n.id) errs.push(`${at}：缺少 id`);
@@ -25,11 +26,14 @@ export function validate(boards: Node[], all: Node[] = boards) {
     for (const k of ['width', 'height'] as const) if (!SIZE(n[k])) errs.push(`${at}：${k} 只能是数字、fit_content 或 fill_container`);
     if (n.layout !== undefined && !['horizontal', 'vertical', 'none'].includes(String(n.layout))) errs.push(`${at}：layout 只能是 horizontal / vertical / none`);
     if (n.type === 'text' && typeof n.content !== 'string') errs.push(`${at}：text 要有 content`);
-    if (typeof n.id === 'string' && n.id.includes('/')) errs.push(`${at}：id 不能带 /（/ 用来表示实例里的节点）`);
+    if (typeof n.id === 'string' && (n.id.includes('/') || n.id.includes(':'))) errs.push(`${at}：id 不能带 / 或 :（/ 表示实例内节点，: 表示跨库引用）`);
     if (n.type === 'ref') {
       if (n.children) errs.push(`${at}：实例不能有 children，要改里面的节点用 descendants`);
-      const c = comps.get(String(n.ref));
-      if (c) for (const k of Object.keys((n.descendants as object) ?? {})) if (!find(expand(c, comps), k)) errs.push(`${at}：descendants 里的 ${k} 不是组件 ${c.id} 里的节点`);
+      const hit = resolveComp(String(n.ref ?? ''), catalog);
+      if (hit) {
+        const expanded = expand(hit.node, catalog, [], [], hit.libId);
+        for (const k of Object.keys((n.descendants as object) ?? {})) if (!find(expanded, k)) errs.push(`${at}：descendants 里的 ${k} 不是组件 ${hit.key} 里的节点`);
+      }
     }
     if (n.children) {
       if (n.type !== 'frame') errs.push(`${at}：只有 frame 能有 children`);
@@ -39,7 +43,7 @@ export function validate(boards: Node[], all: Node[] = boards) {
   for (const b of boards) {
     walk(b, '');
     const broken: string[] = [];
-    expand(b, comps, broken);
+    expand(b, catalog, broken);
     errs.push(...broken);
     if (typeof b.width !== 'number' || typeof b.height !== 'number') errs.push(`${b.id}：画板要有固定的 width、height`);
   }
@@ -49,6 +53,8 @@ export function validate(boards: Node[], all: Node[] = boards) {
 /** 在项目快照上跑一段操作脚本（纯内存），返回结构化变更和改到的画板 */
 export function runOps(snapshot: ProjectSnapshot, code: string) {
   const design = structuredClone(snapshot.design);
+  const libraries = snapshot.libraries ?? [];
+  const extLibs = libraries.map((l) => ({ id: l.id, name: l.name, roots: Object.values(l.boards) }));
   const boards = new Map<string, Node>();
   const initialBoards = new Set<string>();
   for (const pg of design.pages) {
@@ -236,7 +242,8 @@ export function runOps(snapshot: ProjectSnapshot, code: string) {
     G(id: unknown) {
       const path = String(id);
       if (!path.includes('/')) return structuredClone(get(id));
-      const hit = find(expand(get(path.split('/')[0]), collect(boards.values())), path);
+      const cat = buildCatalog(boards.values(), extLibs);
+      const hit = find(expand(get(path.split('/')[0]), cat), path);
       if (!hit) throw new Error(`找不到节点 ${path}`);
       return structuredClone(hit);
     },
@@ -245,10 +252,11 @@ export function runOps(snapshot: ProjectSnapshot, code: string) {
       const n = get(id);
       if (n.type !== 'ref') throw new Error(`${n.id} 不是组件实例`);
       const plain = (x: Node): Record<string, unknown> => {
-        const { id: _id, ref: _ref, reusable: _r, children, ...rest } = x;
+        const { id: _id, ref: _ref, reusable: _r, __lib: _lib, children, ...rest } = x;
         return { ...rest, ...(children ? { children: children.map(plain) } : {}) };
       };
-      return api.R(n.id, plain(expand(n, collect(boards.values())) as Node));
+      const cat = buildCatalog(boards.values(), extLibs);
+      return api.R(n.id, plain(expand(n, cat) as Node));
     },
     /** T(维度)：设置多套风格的维度，如 T({ mode: ["light", "dark"] })；每个维度第一个值是默认，变量按 theme 存多套值 */
     T(themes: Themes | null) {
@@ -280,15 +288,15 @@ export function runOps(snapshot: ProjectSnapshot, code: string) {
   const list = [...touched].filter((b) => boards.has(b));
   const all = [...boards.values()];
   // 组件改了或没了，用到它的画板也要校验、刷新
-  const comps = collect(all);
+  const catalog = buildCatalog(all, extLibs);
   const changed = collect(list.map((b) => boards.get(b) as Node));
   const refsOf = (n: Node, acc = new Set<string>()) => {
     if (n.type === 'ref') acc.add(String(n.ref));
     for (const c of n.children ?? []) refsOf(c, acc);
     return acc;
   };
-  const affected = all.filter((b) => !touched.has(b.id) && [...refsOf(b)].some((r) => changed.has(r) || !comps.has(r)));
-  const errs = validate([...list.map((b) => boards.get(b) as Node), ...affected], all);
+  const affected = all.filter((b) => !touched.has(b.id) && [...refsOf(b)].some((r) => changed.has(r) || !resolveComp(r, catalog)));
+  const errs = validate([...list.map((b) => boards.get(b) as Node), ...affected], all, libraries);
   // 变量和风格一改，所有画板都跟着变，写坏了整个项目都打不开，所以单独查
   const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
   if (design.themes !== undefined) {

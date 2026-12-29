@@ -230,6 +230,115 @@ test('单项目 .dboard 导出导入与双向目录还原', async () => {
   assert.ok(existsSync(join(dumpOut, '.history.json')));
 });
 
+test('项目组与多组件库绑定、跨库引用、实例覆写与删除保护', async () => {
+  // 1. 创建分组与两个组件库 + 一个消费项目
+  assert.equal((await fetch(`${B}/__api/group/create`, { method: 'POST', body: JSON.stringify({ id: 'g1', name: '业务组' }) })).status, 200);
+  assert.equal((await fetch(`${B}/__api/project/create`, { method: 'POST', body: JSON.stringify({ id: 'lib-base', name: '基础库', isLibrary: true }) })).status, 200);
+  assert.equal((await fetch(`${B}/__api/project/create`, { method: 'POST', body: JSON.stringify({ id: 'lib-biz', name: '业务库', isLibrary: true }) })).status, 200);
+  assert.equal((await fetch(`${B}/__api/project/create`, { method: 'POST', body: JSON.stringify({ id: 'app1', name: '业务应用', groupId: 'g1' }) })).status, 200);
+
+  // 2. 给组一次性绑定多个组件库（lib-base 优先于 lib-biz）
+  assert.equal((await fetch(`${B}/__api/group/libraries`, { method: 'POST', body: JSON.stringify({ groupId: 'g1', libraries: ['lib-base', 'lib-biz'] }) })).status, 200);
+
+  const groups = await fetch(`${B}/__api/groups`).then((r) => r.json());
+  const g1 = groups.find((x) => x.id === 'g1');
+  assert.equal(g1.projectCount, 1);
+  assert.deepEqual(g1.libraries.map((l) => l.id), ['lib-base', 'lib-biz']);
+
+  // 3. 在两个组件库里定义组件（新建组件库默认带 components 画板及两个示例组件，再额外加入同名 btn 测试优先级）
+  assert.equal(
+    (
+      await ops(
+        `I("components", { id: "btn", type: "frame", name: "主按钮", reusable: true, layout: "horizontal", children: [{ id: "lbl", type: "text", content: "基础按钮" }] })`,
+        {},
+        'lib-base',
+      )
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await ops(
+        `I("components", { id: "btn", type: "frame", name: "业务按钮", reusable: true, layout: "horizontal", children: [{ id: "lbl", type: "text", content: "业务按钮" }] });
+         I("components", { id: "badge", type: "frame", name: "状态徽章", reusable: true, layout: "horizontal", children: [{ id: "tag", type: "text", content: "已生效" }] })`,
+        {},
+        'lib-biz',
+      )
+    ).status,
+    200,
+  );
+
+  // 4. 在组内项目 app1 中同时引用两个组件库（显式 lib:comp + 短引用按优先级回退）并覆写实例子节点
+  const useRes = await ops(
+    `
+    I("home", { id: "inst1", type: "ref", ref: "lib-base:btn" });
+    I("home", { id: "inst2", type: "ref", ref: "lib-biz:badge" });
+    I("home", { id: "inst3", type: "ref", ref: "btn" });
+    U("inst1/lbl", { content: "提交订单" });
+    `,
+    {},
+    'app1',
+  );
+  assert.equal(useRes.status, 200, JSON.stringify(useRes));
+
+  // 验证展开与覆写生效
+  const lbl = await fetch(`${B}/__api/node?p=app1&id=inst1/lbl`).then((r) => r.json());
+  assert.equal(lbl.node.content, '提交订单');
+  const shortLbl = await fetch(`${B}/__api/node?p=app1&id=inst3/lbl`).then((r) => r.json());
+  assert.equal(shortLbl.node.content, '基础按钮'); // lib-base 优先于 lib-biz
+
+  // 验证 GET /__api/components 汇总外部库与引用计数
+  const comps = await fetch(`${B}/__api/components?p=app1`).then((r) => r.json());
+  const baseBtn = comps.find((c) => c.ref === 'lib-base:btn');
+  const bizBadge = comps.find((c) => c.ref === 'lib-biz:badge');
+  assert.equal(baseBtn.uses, 2); // inst1 + inst3
+  assert.equal(bizBadge.uses, 1);
+
+  // 5. 组件库删除保护：lib-base 删除仍被 app1 引用的 btn 必须被拦截
+  const delBlocked = await ops('D("btn")', {}, 'lib-base');
+  assert.equal(delBlocked.status, 422);
+  assert.match(delBlocked.error, /无法删除/);
+
+  // 6. 解除关联后变成普通节点（不含 __lib），全部脱离后允许删除组件
+  assert.equal((await ops('X("inst1"); X("inst3")', {}, 'app1')).status, 200);
+  const detached = await fetch(`${B}/__api/node?p=app1&id=inst1`).then((r) => r.json());
+  assert.equal(detached.node.type, 'frame');
+  assert.equal(detached.node.__lib, undefined);
+  assert.equal((await ops('D("btn")', {}, 'lib-base')).status, 200);
+});
+
+test('内置官方组件库预设（Ant Design 5 / shadcn/ui / Apple HIG）安装与跨库复用校验', async () => {
+  const presets = await fetch(`${B}/__api/library-presets`).then((r) => r.json());
+  assert.deepEqual(presets.map((x) => x.id), ['antd', 'shadcn', 'apple']);
+  assert.ok(presets.every((x) => x.componentCount >= 8 && x.boardCount >= 1));
+
+  // 安装全部内置预设，并验证每块画板都通过 doc.ts 结构校验
+  for (const pr of presets) {
+    const res = await fetch(`${B}/__api/project/create`, { method: 'POST', body: JSON.stringify({ preset: pr.id, isLibrary: true }) }).then((r) => r.json());
+    assert.equal(res.ok, true, pr.id);
+    const design = await fetch(`${B}/__api/design?p=${pr.id}`).then((r) => r.json());
+    const firstBoard = design.pages[0].boards[0].id;
+    // 对画板做一次轻量无害更新触发全量 validate()
+    const check = await ops(`U(${JSON.stringify(firstBoard)}, { opacity: 1 })`, {}, pr.id);
+    assert.equal(check.status, 200, `${pr.id} 结构校验失败: ${JSON.stringify(check)}`);
+  }
+
+  // 给 g1 追加绑定 antd + shadcn（保留 lib-biz），并在 app1 中直接跨库复用 Ant Design 5 主按钮并覆写文案
+  assert.equal((await fetch(`${B}/__api/group/libraries`, { method: 'POST', body: JSON.stringify({ groupId: 'g1', libraries: ['lib-biz', 'antd', 'shadcn'] }) })).status, 200);
+  const useAntd = await ops(
+    `
+    I("home", { id: "my-antd-btn", type: "ref", ref: "antd:btn-primary" });
+    U("my-antd-btn/btn-primary-label", { content: "立即审批" });
+    I("home", { id: "my-shadcn-card", type: "ref", ref: "shadcn:card" });
+    `,
+    {},
+    'app1',
+  );
+  assert.equal(useAntd.status, 200, JSON.stringify(useAntd));
+  const txt = await fetch(`${B}/__api/node?p=app1&id=my-antd-btn/btn-primary-label`).then((r) => r.json());
+  assert.equal(txt.node.content, '立即审批');
+});
+
 test('改动能从 /__poll 拿到', async () => {
   const get = (q = '') => fetch(`${B}/__poll${q}`).then((r) => r.json());
   const { seq } = await get();

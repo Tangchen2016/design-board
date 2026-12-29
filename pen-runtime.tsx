@@ -54,7 +54,8 @@ function layer(f: Fill, ctx: Ctx): { bg?: string; color?: string } {
     return { bg: f.gradientType === 'radial' ? `radial-gradient(circle, ${stops})` : `linear-gradient(${Number(f.rotation ?? 0)}deg, ${stops})` };
   }
   if (f.type === 'image') {
-    const url = ctx.images[String(f.url).replace(/^\.\//, '')] ?? String(f.url);
+    const raw = String(f.url).replace(/^\.\//, '');
+    const url = /^(\/|https?:|data:)/.test(raw) ? raw : (ctx.images[raw] ?? raw);
     return { bg: `url("${url}") center / ${f.mode === 'cover' ? 'cover' : 'contain'} no-repeat` };
   }
   return {};

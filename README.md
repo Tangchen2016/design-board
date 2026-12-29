@@ -29,6 +29,9 @@
 - **人机协作闭环**
   - 画布上按 `C` 即可在任意坐标留下批注，随后一句「处理一下批注」交由 Agent 定位并修改。
   - Agent 的修改经由本地服务统一写入，自动刷新窗口并跳转到受影响的画板，同时在「历史」面板中展示修改者与摘要（每个项目保留最近 100 条），支持随时一键撤销（`⌘Z` 或 `dboard revert`）。
+- **项目组与多组件库绑定（仿 Figma Team Libraries）**
+  - 支持在项目之上建立「项目组（Group）」，并将任意设计稿项目标记为组件库、同时为一个项目组绑定**多个共享组件库**（支持优先级排序）。
+  - 组内所有项目可直接通过 `{ "type": "ref", "ref": "<库id>:<组件id>" }` 复用绑定组件库中的组件（支持实例子节点覆写、外部图片自动寻址、消费方变量覆盖并缺省回退库变量）；组件库更新时，已打开的组内项目窗口实时同步重绘，删除仍被组内项目引用的组件自动拦截。
 - **组件库与实例覆写**
   - 任意节点标记 `reusable: true` 即成为组件，在画板中以 `{ "type": "ref", "ref": "<组件id>" }` 放置实例。
   - 修改组件本体自动同步全部实例；修改实例内部子节点（`实例id/组件内id`）仅记录在该实例的 `descendants` 覆写中。
@@ -179,6 +182,19 @@ OPS
 dboard revert <项目> [历史id]                   # 撤销最近一次或回退到指定历史之前
 dboard new-project <id> [名称]                 # 创建新项目
 
+# ── 项目组（Team）与多组件库 ──────────────────────────────────
+dboard groups                                  # 列出所有 Team 及绑定的组件库
+dboard group create <id> <名称> [--desc 说明]   # 新建 Team
+dboard group delete <id>                       # 删除 Team（组内项目变为未分组）
+dboard group assign <项目> <组id|none>         # 分配项目到 Team 或移出
+dboard group bind-lib <组id> <库项目id>        # 为 Team 绑定组件库（可绑定多个）
+dboard group unbind-lib <组id> <库项目id>      # 解除组件库绑定
+dboard group set-libs <组id> <库1,库2|none>    # 按优先级顺序一次性配置多个组件库
+dboard new-library <id> <名称> [--preset antd|shadcn|apple]   # 新建独立组件库（支持官方预设派生）
+dboard presets                                 # 列出内置官方组件库预设（Ant Design 5 / shadcn/ui / Apple HIG）
+dboard add-preset <预设id> [--id 新id]         # 一键添加内置组件库到工作区
+dboard library <项目> <on|off>                 # 将已有项目转入/移出组件库
+
 # ── 资源管理与单项目导入导出 ──────────────────────────────────
 dboard asset list <项目>                       # 查看项目图片资源
 dboard asset add <项目> <本地文件> [images/目标名]   # 上传图片到项目资源表
@@ -260,7 +276,8 @@ Design Board 使用 **Node 22 原生 `node:sqlite`（零外部依赖）**，以�
 
 | 表名 | 用途 |
 | --- | --- |
-| `projects` | 项目名称、页面编排（`pages_json`）、变量（`vars_json`）与风格维度（`themes_json`） |
+| `groups` / `group_libraries` | 项目组定义及组 ↔ 多组件库多对多绑定关系（含 `sort_order` 优先级） |
+| `projects` | 项目名称、所属分组（`group_id`）、组件库标记（`is_library`）、页面编排（`pages_json`）、变量（`vars_json`）与风格维度（`themes_json`） |
 | `boards` | 画板节点树（`tree_json`），并冗余 `name` / `width` / `height` 标量列实现亚毫秒级列表查询 |
 | `assets` | 项目图片资源（`BLOB`、`mime`、`size`、`sha256`），HTTP 响应附带 `ETag` / 304 缓存 |
 | `comments` | 画布批注与像素坐标 |

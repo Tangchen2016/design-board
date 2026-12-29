@@ -1,5 +1,5 @@
 import { type PointerEvent as RPointerEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { api, boards, designShape, fetchDesign, hOf, nodeOf, project, refresh, setTheme, shape, theme, themes, themeText, watch, wOf } from './project';
+import { api, boards, designShape, fetchDesign, hOf, libraries, nodeOf, project, refresh, setTheme, shape, theme, themes, themeText, watch, wOf } from './project';
 import { type Box, boxOf, type Comment, Sidebar } from './panels';
 import type { Where } from './layers';
 import { Inspect } from './inspect';
@@ -145,8 +145,18 @@ export function Canvas() {
     fit(g);
   };
 
+  /** 跨项目打开组件库定义并定位到对应组件 */
+  const openLibraryNode = (libId: string, compId: string) => {
+    window.open(`/?p=${encodeURIComponent(libId)}&node=${encodeURIComponent(compId)}&nw=1`, '_blank');
+  };
+
   /** 选中任意节点（组件库、跳到组件用）：先跳到它的画板，等挂载后再选 */
   const selectNode = (id: string) => {
+    const sep = id.indexOf(':');
+    if (sep > 0) {
+      openLibraryNode(id.slice(0, sep), id.slice(sep + 1));
+      return;
+    }
     const board = boards.find((b) => nodeOf(b.id, id))?.id;
     if (!board) return;
     jump(board);
@@ -193,7 +203,16 @@ export function Canvas() {
       if (boards.some((x) => x.id === want)) setTimeout(() => jumpRef.current(want), 100);
     }
     const onChanged = async (d: { p: string; id?: string; by: string; summary: string; boards: string[] }) => {
-      if (d.p !== project.id) return;
+      if (d.p !== project.id) {
+        // 所属组绑定的组件库有更新：实时拉取最新组件并重绘当前画布
+        const hitLib = libraries.find((l) => l.id === d.p);
+        if (hitLib) {
+          const design = await fetchDesign();
+          await refresh(design, [], true);
+          say(`组件库「${hitLib.name}」已实时同步：${d.summary}`, 4500);
+        }
+        return;
+      }
       // 画板、页面增删或尺寸变了 → 整页刷新；否则只重画改到的画板，视图和选中都不动
       const design = await fetchDesign();
       if (shape(design) !== designShape) {
@@ -203,14 +222,26 @@ export function Canvas() {
       await refresh(design, d.boards.filter((id) => boards.some((b) => b.id === id)));
       show({ ...d, id: d.id ?? String(Date.now()) });
     };
-    const onFocus = (d: { p: string; board?: string }) => {
+    const onGroupsChanged = async () => {
+      const design = await fetchDesign();
+      await refresh(design, [], true);
+    };
+    const onFocus = (d: { p: string; board?: string; node?: string }) => {
       if (d.p !== project.id) {
         if (d.board) sessionStorage.setItem('db.jump', d.board);
-        location.href = `/?p=${d.p}`;
-      } else if (d.board) jumpRef.current(d.board);
+        location.href = `/?p=${d.p}${d.node ? `&node=${encodeURIComponent(d.node)}` : ''}`;
+      } else if (d.node) selectNode(d.node);
+      else if (d.board) jumpRef.current(d.board);
     };
     return watch({
-      event: (name, data) => (name === 'db:changed' ? onChanged(data as Parameters<typeof onChanged>[0]) : name === 'db:focus' ? onFocus(data as Parameters<typeof onFocus>[0]) : undefined),
+      event: (name, data) =>
+        name === 'db:changed'
+          ? onChanged(data as Parameters<typeof onChanged>[0])
+          : name === 'db:groups'
+            ? onGroupsChanged()
+            : name === 'db:focus'
+              ? onFocus(data as Parameters<typeof onFocus>[0])
+              : undefined,
       online: (ok) => setOffline(!ok),
       restarted: async () => {
         const design = await fetchDesign();
@@ -222,7 +253,15 @@ export function Canvas() {
   }, []);
 
   useEffect(() => {
-    fit();
+    const qNode = new URLSearchParams(location.search).get('node');
+    if (qNode) {
+      const u = new URL(location.href);
+      u.searchParams.delete('node');
+      history.replaceState(null, '', u.pathname + u.search);
+      selectNode(qNode);
+    } else {
+      fit();
+    }
     api('/__comments').then((r) => Array.isArray(r) && setComments(r));
   }, []); // 只在首次进入时适应；⌘\ 切换面板不重置视图
 

@@ -20,7 +20,7 @@
 
 | 位置 | 是什么 |
 | --- | --- |
-| `<DB_DATA_DIR>/design-board.db` | 主 SQLite 数据库（`projects` / `boards` / `assets` / `comments` / `history` / `history_items`） |
+| `<DB_DATA_DIR>/design-board.db` | 主 SQLite 数据库（`groups` / `group_libraries` / `projects` / `boards` / `assets` / `comments` / `history` / `history_items`） |
 | `db.ts` | SQLite 存储层（`node:sqlite`）、Schema 建表、事务写入/回滚、`.dboard` 导入导出、旧目录无损迁移与反向导出 |
 | `doc.ts` | 纯内存操作脚本（I / U / R / D / M / C / G / V / P / X / T）、结构校验、`dboard tree` 的输出 |
 | `store.ts` | 唯一写入口（串行队列、渲染探针验证、探针失败事务回滚、历史裁剪） |

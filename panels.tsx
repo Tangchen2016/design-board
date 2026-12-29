@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Caret, Layers, type Where } from './layers';
-import { api, boards, components, project, projects, switchProject } from './project';
+import { api, boards, components, externalLibraries, project, projectGroup, projectIsLibrary, projects, switchProject } from './project';
 import { Icon } from './icons';
 import { openSettings } from './settings';
 
@@ -44,10 +44,14 @@ function ProjectSwitch() {
     <div className="cv-side-head">
       <div className={`cv-proj ${open ? 'on' : ''}`} onClick={() => setOpen(!open)}>
         <Avatar id={project.id} name={project.name} size={28} />
-        <div className="col grow" style={{ gap: 0 }}>
-          <b className="cv-ellipsis">{project.name}</b>
-          <span className="faint" style={{ fontSize: 11 }}>
-            {new Set(boards.map((b) => b.group)).size} 个页面 · {boards.length} 块画板
+        <div className="col grow" style={{ gap: 0, minWidth: 0 }}>
+          <div className="row" style={{ gap: 5 }}>
+            <b className="cv-ellipsis">{project.name}</b>
+            {projectIsLibrary && <span className="cv-lib-mini">◆</span>}
+          </div>
+          <span className="faint cv-ellipsis" style={{ fontSize: 11 }}>
+            {projectIsLibrary ? '共享组件库 · ' : projectGroup ? `${projectGroup.name} · ` : ''}
+            {new Set(boards.map((b) => b.group)).size} 页 · {boards.length} 画板
           </span>
         </div>
         <span className="faint">
@@ -56,34 +60,65 @@ function ProjectSwitch() {
       </div>
       {open && (
         <div className="cv-proj-pop">
-          <div className="cv-pop-label">切换项目</div>
-          {projects.map((p) => (
-            <div key={p.id} className={`cv-pop-item ${p.id === project.id ? 'on' : ''}`} onClick={() => (p.id === project.id ? setOpen(false) : switchProject(p.id))}>
-              <Avatar id={p.id} name={p.name} size={22} />
-              <div className="col grow" style={{ gap: 0 }}>
-                <span className="cv-ellipsis">{p.name}</span>
-                <span className="faint mono" style={{ fontSize: 10.5 }}>
-                  {p.id}
+          {(() => {
+            const biz = projects.filter((p) => !p.isLibrary);
+            const libs = projects.filter((p) => p.isLibrary);
+            const grouped = new Map<string, typeof projects>();
+            for (const p of biz) {
+              const label = p.groupName ?? '未分组';
+              const arr = grouped.get(label) ?? [];
+              arr.push(p);
+              grouped.set(label, arr);
+            }
+            const showHeaders = grouped.size > 1 || !grouped.has('未分组');
+            const renderItem = (p: (typeof projects)[number]) => (
+              <div key={p.id} className={`cv-pop-item ${p.id === project.id ? 'on' : ''}`} onClick={() => (p.id === project.id ? setOpen(false) : switchProject(p.id))}>
+                <Avatar id={p.id} name={p.name} size={22} />
+                <div className="col grow" style={{ gap: 0, minWidth: 0 }}>
+                  <div className="row" style={{ gap: 4 }}>
+                    <span className="cv-ellipsis">{p.name}</span>
+                    {p.isLibrary && <span className="cv-lib-mini">组件库</span>}
+                  </div>
+                  <span className="faint mono" style={{ fontSize: 10.5 }}>
+                    {p.id}
+                  </span>
+                </div>
+                <span
+                  className="cv-proj-win"
+                  title="在新窗口打开"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setOpen(false);
+                    window.open(`/?p=${p.id}&nw=1`, '_blank');
+                  }}
+                >
+                  <Icon name="external" size={14} />
                 </span>
+                {p.id === project.id && (
+                  <span className="cv-check">
+                    <Icon name="check" size={14} />
+                  </span>
+                )}
               </div>
-              <span
-                className="cv-proj-win"
-                title="在新窗口打开"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setOpen(false);
-                  window.open(`/?p=${p.id}&nw=1`, '_blank');
-                }}
-              >
-                <Icon name="external" size={14} />
-              </span>
-              {p.id === project.id && (
-                <span className="cv-check">
-                  <Icon name="check" size={14} />
-                </span>
-              )}
-            </div>
-          ))}
+            );
+            return (
+              <>
+                {[...grouped.entries()].map(([gName, list]) => (
+                  <div key={gName}>
+                    <div className="cv-pop-label">{showHeaders ? gName : '项目'}</div>
+                    {list.map(renderItem)}
+                  </div>
+                ))}
+                {libs.length > 0 && (
+                  <div>
+                    <div className="cv-pop-sep" />
+                    <div className="cv-pop-label" style={{ color: '#6d28d9' }}>组件库</div>
+                    {libs.map(renderItem)}
+                  </div>
+                )}
+              </>
+            );
+          })()}
           <div className="cv-pop-sep" />
           {adding ? (
             <div className="col" style={{ gap: 6, padding: '4px 6px 6px' }}>
@@ -203,7 +238,10 @@ export function Sidebar({
   readOnly?: boolean;
 }) {
   const [tab, setTab] = useState<'boards' | 'components' | 'comments' | 'history'>('boards');
+  const [copiedRef, setCopiedRef] = useState('');
   const comps = components();
+  const extLibs = externalLibraries();
+  const totalComps = comps.length + extLibs.reduce((s, l) => s + l.components.length, 0);
   const [q, setQ] = useState('');
   const [open, setOpen] = useState<Set<string>>(new Set());
   // 画布上选中某块画板里的元素 → 自动展开这块的图层
@@ -223,7 +261,7 @@ export function Sidebar({
           页面 <span>{pages.length}</span>
         </div>
         <div className={tab === 'components' ? 'on' : ''} onClick={() => setTab('components')}>
-          组件 <span>{comps.length}</span>
+          组件 <span>{totalComps}</span>
         </div>
         <div className={tab === 'comments' ? 'on' : ''} onClick={() => setTab('comments')}>
           批注 <span>{comments.length}</span>
@@ -289,29 +327,81 @@ export function Sidebar({
         <History onJump={onJump} />
       ) : tab === 'components' ? (
         <div className="cv-side-list">
-          {!comps.length && (
+          {!totalComps && (
             <div className="faint" style={{ padding: 16, fontSize: 12, lineHeight: 1.6 }}>
-              还没有组件。选中一个图层，在右侧点「设为组件」；组件统一放在「组件库」页面，其他画板放它的实例，改一处处处生效。
+              还没有组件。选中一个图层，在右侧点「设为组件」；也可以在「全部项目」中把项目加入分组并绑定多个共享组件库。
             </div>
           )}
-          {[...new Set(comps.map((c) => boards.find((b) => b.id === c.board)?.title ?? c.board))].map((g) => (
-            <div key={g}>
-              <div className="cv-side-group">{g}</div>
-              {comps
-                .filter((c) => (boards.find((b) => b.id === c.board)?.title ?? c.board) === g)
-                .map((c) => (
-                  <div key={c.id} className={`cv-side-item ${selEl && (selEl as HTMLElement).dataset.id === c.id ? 'on' : ''}`} onClick={() => onSelectNode(c.id)}>
+          {comps.length > 0 && (
+            <>
+              {extLibs.length > 0 && <div className="cv-side-lib-head">本项目组件 · {comps.length}</div>}
+              {[...new Set(comps.map((c) => boards.find((b) => b.id === c.board)?.title ?? c.board))].map((g) => (
+                <div key={g}>
+                  <div className="cv-side-group">{g}</div>
+                  {comps
+                    .filter((c) => (boards.find((b) => b.id === c.board)?.title ?? c.board) === g)
+                    .map((c) => (
+                      <div key={c.id} className={`cv-side-item ${selEl && (selEl as HTMLElement).dataset.id === c.id ? 'on' : ''}`} onClick={() => onSelectNode(c.id)}>
+                        <span className="cv-comp-ic">
+                          <Icon name="component" size={13} />
+                        </span>
+                        <span className="grow cv-ellipsis" title={c.name}>
+                          {c.name.replace(/^◆\s*/, '')}
+                        </span>
+                        <span className="cv-count" title="实例数">{c.uses}</span>
+                      </div>
+                    ))}
+                </div>
+              ))}
+            </>
+          )}
+          {extLibs.map((lib) => (
+            <div key={lib.id} style={{ marginTop: 8 }}>
+              <div className="cv-side-lib-head">
+                <Icon name="component" size={12} />
+                <span className="grow cv-ellipsis">{lib.name}</span>
+                <span className="cv-count">{lib.components.length}</span>
+              </div>
+              {!lib.components.length ? (
+                <div className="faint" style={{ padding: '4px 12px 8px', fontSize: 11.5 }}>该组件库暂无 reusable 组件</div>
+              ) : (
+                lib.components.map((c) => (
+                  <div
+                    key={c.ref}
+                    className="cv-side-item"
+                    title={`点击复制引用 ${c.ref}`}
+                    onClick={() => {
+                      navigator.clipboard.writeText(c.ref);
+                      setCopiedRef(c.ref);
+                      setTimeout(() => setCopiedRef((cur) => (cur === c.ref ? '' : cur)), 1200);
+                    }}
+                  >
                     <span className="cv-comp-ic">
                       <Icon name="component" size={13} />
                     </span>
-                    <span className="grow cv-ellipsis" title={c.name}>
-                      {c.name.replace(/^◆\s*/, '')}
+                    <span className="grow cv-ellipsis">{c.name.replace(/^◆\s*/, '')}</span>
+                    <span className="cv-count">{copiedRef === c.ref ? '已复制' : c.uses}</span>
+                    <span
+                      className="cv-proj-win"
+                      title="在新窗口打开组件库定义"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectNode(c.ref);
+                      }}
+                    >
+                      <Icon name="external" size={12} />
                     </span>
-                    <span className="cv-count" title="实例数">{c.uses}</span>
                   </div>
-                ))}
+                ))
+              )}
             </div>
           ))}
+          {!extLibs.length && !projectIsLibrary && (
+            <div className="cv-side-lib-tip">
+              {projectGroup ? `Team「${projectGroup.name}」暂未绑定组件库` : '未加入 Team'} ·{' '}
+              <a href="/?home=1" style={{ color: '#6d28d9', textDecoration: 'none' }}>去配置</a>
+            </div>
+          )}
         </div>
       ) : (
         <div className="cv-side-list">

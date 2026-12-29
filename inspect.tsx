@@ -1,6 +1,6 @@
 // 右侧属性面板：选中节点后直接改属性（同 Pen / Figma 的 Design 面板），改动走操作脚本、进历史
 import { useEffect, useRef, useState } from 'react';
-import { components, nodeOf } from './project';
+import { components, nodeOf, refMeta } from './project';
 import type { PenNode } from './pen-runtime';
 import { Icon } from './icons';
 
@@ -17,15 +17,19 @@ const listVal = (s: string) => {
 function CompInfo({ n, id, isBoard, onSet, onGoto, onOps }: { n: PenNode; id: string; isBoard: boolean; onSet: (id: string, props: Record<string, unknown>) => void; onGoto: (id: string) => void; onOps: (code: string, summary: string) => void }) {
   const comp = (cid: unknown) => components().find((c) => c.id === cid);
   if (n.ref) {
-    const c = comp(n.ref);
+    const meta = refMeta(String(n.ref));
     return (
       <div className="cv-comp cv-comp-inst">
         <div className="row" style={{ gap: 6 }}>
           <Icon name="component" size={13} />
-          <span className="grow cv-ellipsis">实例 · {c?.name.replace(/^◆\s*/, '') ?? String(n.ref)}</span>
+          <span className="grow cv-ellipsis">
+            {meta.libName ? `${meta.libName} · ` : '实例 · '}
+            {meta.compName.replace(/^◆\s*/, '')}
+          </span>
         </div>
+        {meta.libId && <div className="faint mono" style={{ fontSize: 10.5, marginTop: 3 }}>{String(n.ref)}</div>}
         <div className="row" style={{ gap: 6, marginTop: 8 }}>
-          <button type="button" className="btn sm" onClick={() => onGoto(String(n.ref))}>跳到组件</button>
+          <button type="button" className="btn sm" onClick={() => onGoto(String(n.ref))}>{meta.libId ? '打开组件库' : '跳到组件'}</button>
           <button type="button" className="btn sm" onClick={() => onOps(`X(${JSON.stringify(id)})`, '解除组件关联')}>解除关联</button>
         </div>
       </div>

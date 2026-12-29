@@ -5,6 +5,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import { dirname, extname, join, posix, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Design, Node } from './doc';
+import { getLibraryPreset, listLibraryPresets } from './presets';
+
+export { listLibraryPresets };
 
 export const ROOT = process.cwd();
 export const DATA_DIR = resolve(process.env.DB_DATA_DIR ?? join(ROOT, 'projects'));
@@ -20,9 +23,22 @@ export type HistSummary = { id: string; seq: number; at: string; by: string; sum
 export type AssetMeta = { path: string; mime: string; size: number; sha256: string; created_at: string };
 export type AssetRow = AssetMeta & { data: Uint8Array };
 export type MigrateReport = { id: string; name: string; boards: number; nodes: number; assets: number; comments: number; history: number };
+export type GroupLibraryInfo = { id: string; name: string; sortOrder: number };
+export type GroupInfo = { id: string; name: string; description: string; projectCount: number; libraries: GroupLibraryInfo[] };
+export type ProjectListItem = {
+  id: string;
+  name: string;
+  editable: boolean;
+  groupId: string | null;
+  groupName: string | null;
+  isLibrary: boolean;
+  componentCount: number;
+  boundGroups: { id: string; name: string }[];
+};
+export type LibraryBundle = { id: string; name: string; design: Design; boards: Record<string, Node> };
 
 const MAX_ASSET_BYTES = 20 * 1024 * 1024; // 单资源上限 20 MB
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 const MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -60,83 +76,110 @@ export function initSchema(conn: DatabaseSync) {
   `);
   const ver = Number((conn.prepare('PRAGMA user_version').get() as { user_version: number } | undefined)?.user_version ?? 0);
   if (ver >= SCHEMA_VERSION) return;
-  conn.exec(`
-    CREATE TABLE IF NOT EXISTS projects (
-      id          TEXT PRIMARY KEY,
-      name        TEXT NOT NULL,
-      pages_json  TEXT NOT NULL DEFAULT '[]',
-      vars_json   TEXT NOT NULL DEFAULT '{}',
-      themes_json TEXT NOT NULL DEFAULT '{}',
-      created_at  TEXT NOT NULL,
-      updated_at  TEXT NOT NULL
-    ) STRICT;
+  if (ver < 1) {
+    conn.exec(`
+      CREATE TABLE IF NOT EXISTS projects (
+        id          TEXT PRIMARY KEY,
+        name        TEXT NOT NULL,
+        pages_json  TEXT NOT NULL DEFAULT '[]',
+        vars_json   TEXT NOT NULL DEFAULT '{}',
+        themes_json TEXT NOT NULL DEFAULT '{}',
+        created_at  TEXT NOT NULL,
+        updated_at  TEXT NOT NULL
+      ) STRICT;
 
-    CREATE TABLE IF NOT EXISTS boards (
-      project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-      id          TEXT NOT NULL,
-      name        TEXT NOT NULL,
-      width       REAL NOT NULL DEFAULT 1440,
-      height      REAL NOT NULL DEFAULT 900,
-      tree_json   TEXT NOT NULL,
-      updated_at  TEXT NOT NULL,
-      PRIMARY KEY (project_id, id)
-    ) STRICT;
+      CREATE TABLE IF NOT EXISTS boards (
+        project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        id          TEXT NOT NULL,
+        name        TEXT NOT NULL,
+        width       REAL NOT NULL DEFAULT 1440,
+        height      REAL NOT NULL DEFAULT 900,
+        tree_json   TEXT NOT NULL,
+        updated_at  TEXT NOT NULL,
+        PRIMARY KEY (project_id, id)
+      ) STRICT;
 
-    CREATE INDEX IF NOT EXISTS idx_boards_project_updated
-      ON boards (project_id, updated_at);
+      CREATE INDEX IF NOT EXISTS idx_boards_project_updated
+        ON boards (project_id, updated_at);
 
-    CREATE TABLE IF NOT EXISTS assets (
-      project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-      path        TEXT NOT NULL,
-      mime        TEXT NOT NULL,
-      size        INTEGER NOT NULL,
-      sha256      TEXT NOT NULL,
-      data        BLOB NOT NULL,
-      created_at  TEXT NOT NULL,
-      PRIMARY KEY (project_id, path)
-    ) STRICT;
+      CREATE TABLE IF NOT EXISTS assets (
+        project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        path        TEXT NOT NULL,
+        mime        TEXT NOT NULL,
+        size        INTEGER NOT NULL,
+        sha256      TEXT NOT NULL,
+        data        BLOB NOT NULL,
+        created_at  TEXT NOT NULL,
+        PRIMARY KEY (project_id, path)
+      ) STRICT;
 
-    CREATE TABLE IF NOT EXISTS comments (
-      project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-      id          TEXT NOT NULL,
-      board_id    TEXT NOT NULL,
-      x           REAL NOT NULL,
-      y           REAL NOT NULL,
-      text        TEXT NOT NULL,
-      created_at  TEXT NOT NULL,
-      PRIMARY KEY (project_id, id)
-    ) STRICT;
+      CREATE TABLE IF NOT EXISTS comments (
+        project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        id          TEXT NOT NULL,
+        board_id    TEXT NOT NULL,
+        x           REAL NOT NULL,
+        y           REAL NOT NULL,
+        text        TEXT NOT NULL,
+        created_at  TEXT NOT NULL,
+        PRIMARY KEY (project_id, id)
+      ) STRICT;
 
-    CREATE INDEX IF NOT EXISTS idx_comments_project_board
-      ON comments (project_id, board_id);
+      CREATE INDEX IF NOT EXISTS idx_comments_project_board
+        ON comments (project_id, board_id);
 
-    CREATE TABLE IF NOT EXISTS history (
-      project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-      id          TEXT NOT NULL,
-      seq         INTEGER NOT NULL,
-      at          TEXT NOT NULL,
-      by          TEXT NOT NULL,
-      summary     TEXT NOT NULL,
-      boards_json TEXT NOT NULL DEFAULT '[]',
-      PRIMARY KEY (project_id, id)
-    ) STRICT;
+      CREATE TABLE IF NOT EXISTS history (
+        project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        id          TEXT NOT NULL,
+        seq         INTEGER NOT NULL,
+        at          TEXT NOT NULL,
+        by          TEXT NOT NULL,
+        summary     TEXT NOT NULL,
+        boards_json TEXT NOT NULL DEFAULT '[]',
+        PRIMARY KEY (project_id, id)
+      ) STRICT;
 
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_history_project_seq
-      ON history (project_id, seq);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_history_project_seq
+        ON history (project_id, seq);
 
-    CREATE TABLE IF NOT EXISTS history_items (
-      project_id  TEXT NOT NULL,
-      history_id  TEXT NOT NULL,
-      kind        TEXT NOT NULL CHECK (kind IN ('design', 'board')),
-      target_id   TEXT NOT NULL,
-      before_json TEXT,
-      after_json  TEXT,
-      PRIMARY KEY (project_id, history_id, kind, target_id),
-      FOREIGN KEY (project_id, history_id) REFERENCES history(project_id, id) ON DELETE CASCADE
-    ) STRICT;
+      CREATE TABLE IF NOT EXISTS history_items (
+        project_id  TEXT NOT NULL,
+        history_id  TEXT NOT NULL,
+        kind        TEXT NOT NULL CHECK (kind IN ('design', 'board')),
+        target_id   TEXT NOT NULL,
+        before_json TEXT,
+        after_json  TEXT,
+        PRIMARY KEY (project_id, history_id, kind, target_id),
+        FOREIGN KEY (project_id, history_id) REFERENCES history(project_id, id) ON DELETE CASCADE
+      ) STRICT;
+    `);
+  }
+  if (ver < 2) {
+    conn.exec(`
+      CREATE TABLE IF NOT EXISTS groups (
+        id          TEXT PRIMARY KEY,
+        name        TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        created_at  TEXT NOT NULL,
+        updated_at  TEXT NOT NULL
+      ) STRICT;
 
-    PRAGMA user_version = ${SCHEMA_VERSION};
-  `);
+      CREATE TABLE IF NOT EXISTS group_libraries (
+        group_id           TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+        library_project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        sort_order         INTEGER NOT NULL DEFAULT 0,
+        created_at         TEXT NOT NULL,
+        PRIMARY KEY (group_id, library_project_id)
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_group_libraries_lib
+        ON group_libraries (library_project_id);
+    `);
+    const cols = new Set((conn.prepare('PRAGMA table_info(projects)').all() as { name: string }[]).map((c) => c.name));
+    if (!cols.has('group_id')) conn.exec('ALTER TABLE projects ADD COLUMN group_id TEXT REFERENCES groups(id) ON DELETE SET NULL');
+    if (!cols.has('is_library')) conn.exec('ALTER TABLE projects ADD COLUMN is_library INTEGER NOT NULL DEFAULT 0');
+    conn.exec('CREATE INDEX IF NOT EXISTS idx_projects_group ON projects (group_id)');
+  }
+  conn.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
 }
 
 function inTx<T>(conn: DatabaseSync, fn: () => T): T {
@@ -212,9 +255,217 @@ export function hasProject(p: unknown): p is string {
   return Boolean(db().prepare('SELECT 1 FROM projects WHERE id = ?').get(p));
 }
 
-export function listProjects(): { id: string; name: string; editable: boolean }[] {
-  const rows = db().prepare('SELECT id, name FROM projects ORDER BY id ASC').all() as { id: string; name: string }[];
-  return rows.map((r) => ({ id: r.id, name: r.name, editable: true }));
+export function listProjects(): ProjectListItem[] {
+  const conn = db();
+  const rows = conn
+    .prepare(
+      `SELECT p.id, p.name, p.group_id, g.name AS group_name, p.is_library
+       FROM projects p
+       LEFT JOIN groups g ON g.id = p.group_id
+       ORDER BY p.id ASC`,
+    )
+    .all() as { id: string; name: string; group_id: string | null; group_name: string | null; is_library: number }[];
+  const boundRows = conn
+    .prepare(
+      `SELECT gl.library_project_id AS lib_id, g.id, g.name
+       FROM group_libraries gl
+       JOIN groups g ON g.id = gl.group_id
+       ORDER BY g.created_at ASC, g.id ASC`,
+    )
+    .all() as { lib_id: string; id: string; name: string }[];
+  const boundMap = new Map<string, { id: string; name: string }[]>();
+  for (const r of boundRows) {
+    const arr = boundMap.get(r.lib_id) ?? [];
+    arr.push({ id: r.id, name: r.name });
+    boundMap.set(r.lib_id, arr);
+  }
+  const boardRows = conn.prepare('SELECT project_id, tree_json FROM boards').all() as { project_id: string; tree_json: string }[];
+  const compCounts = new Map<string, number>();
+  const countReusable = (n: Node): number => (n.reusable ? 1 : 0) + (n.children ?? []).reduce((s, c) => s + countReusable(c), 0);
+  for (const b of boardRows) {
+    if (!b.tree_json.includes('"reusable"')) continue;
+    try {
+      compCounts.set(b.project_id, (compCounts.get(b.project_id) ?? 0) + countReusable(JSON.parse(b.tree_json) as Node));
+    } catch {
+      // ignore corrupted board json in list view
+    }
+  }
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    editable: true,
+    groupId: r.group_id ?? null,
+    groupName: r.group_name ?? null,
+    isLibrary: Boolean(r.is_library),
+    componentCount: compCounts.get(r.id) ?? 0,
+    boundGroups: boundMap.get(r.id) ?? [],
+  }));
+}
+
+export function hasGroup(id: unknown): id is string {
+  if (!validProjectId(id)) return false;
+  return Boolean(db().prepare('SELECT 1 FROM groups WHERE id = ?').get(id));
+}
+
+export function listGroups(): GroupInfo[] {
+  const conn = db();
+  const rows = conn
+    .prepare(
+      `SELECT g.id, g.name, g.description,
+              (SELECT COUNT(*) FROM projects p WHERE p.group_id = g.id) AS project_count
+       FROM groups g
+       ORDER BY g.created_at ASC, g.id ASC`,
+    )
+    .all() as { id: string; name: string; description: string; project_count: number }[];
+  const libRows = conn
+    .prepare(
+      `SELECT gl.group_id, gl.library_project_id AS id, p.name, gl.sort_order
+       FROM group_libraries gl
+       JOIN projects p ON p.id = gl.library_project_id
+       ORDER BY gl.sort_order ASC, gl.created_at ASC`,
+    )
+    .all() as { group_id: string; id: string; name: string; sort_order: number }[];
+  const byGroup = new Map<string, GroupLibraryInfo[]>();
+  for (const r of libRows) {
+    const arr = byGroup.get(r.group_id) ?? [];
+    arr.push({ id: r.id, name: r.name, sortOrder: r.sort_order });
+    byGroup.set(r.group_id, arr);
+  }
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    description: r.description,
+    projectCount: Number(r.project_count),
+    libraries: byGroup.get(r.id) ?? [],
+  }));
+}
+
+export function createGroup(id: string, name: string, description = ''): GroupInfo {
+  if (!/^[a-z0-9-]+$/.test(id)) throw new Error('组 id 只能用小写字母、数字和 -');
+  if (hasGroup(id)) throw new Error(`已有同名分组 ${id}`);
+  const displayName = String(name || id).trim() || id;
+  const now = new Date().toISOString();
+  db()
+    .prepare('INSERT INTO groups (id, name, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+    .run(id, displayName, String(description ?? '').trim(), now, now);
+  return { id, name: displayName, description: String(description ?? '').trim(), projectCount: 0, libraries: [] };
+}
+
+export function updateGroup(id: string, patch: { name?: string; description?: string }) {
+  if (!hasGroup(id)) throw new Error(`没有分组 ${id}`);
+  const cur = db().prepare('SELECT name, description FROM groups WHERE id = ?').get(id) as { name: string; description: string };
+  const name = patch.name !== undefined ? String(patch.name).trim() || cur.name : cur.name;
+  const description = patch.description !== undefined ? String(patch.description).trim() : cur.description;
+  db().prepare('UPDATE groups SET name = ?, description = ?, updated_at = ? WHERE id = ?').run(name, description, new Date().toISOString(), id);
+}
+
+export function deleteGroup(id: string) {
+  if (!hasGroup(id)) throw new Error(`没有分组 ${id}`);
+  db().prepare('DELETE FROM groups WHERE id = ?').run(id);
+}
+
+export function setProjectGroup(projectId: string, groupId: string | null) {
+  if (!hasProject(projectId)) throw new Error(`没有项目 ${projectId}`);
+  if (groupId !== null && !hasGroup(groupId)) throw new Error(`没有分组 ${groupId}`);
+  db().prepare('UPDATE projects SET group_id = ?, updated_at = ? WHERE id = ?').run(groupId, new Date().toISOString(), projectId);
+}
+
+export function setProjectLibrary(projectId: string, isLibrary: boolean) {
+  if (!hasProject(projectId)) throw new Error(`没有项目 ${projectId}`);
+  db().prepare('UPDATE projects SET is_library = ?, updated_at = ? WHERE id = ?').run(isLibrary ? 1 : 0, new Date().toISOString(), projectId);
+}
+
+/** 给分组绑定一个组件库（默认自动将该目标项目标为组件库，追加到排序末尾） */
+export function bindGroupLibrary(groupId: string, libraryProjectId: string, sortOrder?: number) {
+  if (!hasGroup(groupId)) throw new Error(`没有分组 ${groupId}`);
+  if (!hasProject(libraryProjectId)) throw new Error(`没有项目 ${libraryProjectId}`);
+  const conn = db();
+  const now = new Date().toISOString();
+  inTx(conn, () => {
+    const order =
+      sortOrder ??
+      Number((conn.prepare('SELECT COALESCE(MAX(sort_order), -1) + 1 AS n FROM group_libraries WHERE group_id = ?').get(groupId) as { n: number }).n);
+    conn
+      .prepare(
+        `INSERT INTO group_libraries (group_id, library_project_id, sort_order, created_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(group_id, library_project_id) DO UPDATE SET sort_order = excluded.sort_order`,
+      )
+      .run(groupId, libraryProjectId, order, now);
+    conn.prepare('UPDATE projects SET is_library = 1, updated_at = ? WHERE id = ?').run(now, libraryProjectId);
+  });
+}
+
+export function unbindGroupLibrary(groupId: string, libraryProjectId: string): boolean {
+  if (!hasGroup(groupId)) throw new Error(`没有分组 ${groupId}`);
+  const info = db().prepare('DELETE FROM group_libraries WHERE group_id = ? AND library_project_id = ?').run(groupId, libraryProjectId);
+  return Number(info.changes) > 0;
+}
+
+/** 一次性按顺序配置该组绑定的多个组件库 */
+export function setGroupLibraries(groupId: string, libraryIds: string[]) {
+  if (!hasGroup(groupId)) throw new Error(`没有分组 ${groupId}`);
+  const uniq = [...new Set(libraryIds)];
+  for (const lid of uniq) if (!hasProject(lid)) throw new Error(`没有项目 ${lid}`);
+  const conn = db();
+  const now = new Date().toISOString();
+  inTx(conn, () => {
+    conn.prepare('DELETE FROM group_libraries WHERE group_id = ?').run(groupId);
+    const ins = conn.prepare('INSERT INTO group_libraries (group_id, library_project_id, sort_order, created_at) VALUES (?, ?, ?, ?)');
+    const mark = conn.prepare('UPDATE projects SET is_library = 1, updated_at = ? WHERE id = ?');
+    uniq.forEach((lid, i) => {
+      ins.run(groupId, lid, i, now);
+      mark.run(now, lid);
+    });
+  });
+}
+
+export function getProjectGroupInfo(projectId: string): { group: { id: string; name: string } | null; isLibrary: boolean } {
+  const row = db()
+    .prepare(
+      `SELECT p.group_id, g.name AS group_name, p.is_library
+       FROM projects p
+       LEFT JOIN groups g ON g.id = p.group_id
+       WHERE p.id = ?`,
+    )
+    .get(projectId) as { group_id: string | null; group_name: string | null; is_library: number } | undefined;
+  if (!row) throw new Error(`没有项目 ${projectId}`);
+  return {
+    group: row.group_id && row.group_name ? { id: row.group_id, name: row.group_name } : null,
+    isLibrary: Boolean(row.is_library),
+  };
+}
+
+/** 获取项目所属组绑定的全部组件库（按 sort_order 排序，排除项目自身） */
+export function getProjectLibraries(projectId: string): LibraryBundle[] {
+  const conn = db();
+  const rows = conn
+    .prepare(
+      `SELECT gl.library_project_id AS id, lp.name
+       FROM projects p
+       JOIN group_libraries gl ON gl.group_id = p.group_id
+       JOIN projects lp ON lp.id = gl.library_project_id
+       WHERE p.id = ? AND gl.library_project_id != ?
+       ORDER BY gl.sort_order ASC, gl.created_at ASC`,
+    )
+    .all(projectId, projectId) as { id: string; name: string }[];
+  return rows.map((r) => {
+    const snap = getProjectSnapshot(r.id);
+    return { id: r.id, name: r.name, design: snap.design, boards: snap.boards };
+  });
+}
+
+/** 查找所有所属组绑定了该组件库的其他项目（用于删除保护与外部引用统计） */
+export function getLibraryConsumers(libraryProjectId: string): { id: string; name: string }[] {
+  return db()
+    .prepare(
+      `SELECT DISTINCT p.id, p.name
+       FROM group_libraries gl
+       JOIN projects p ON p.group_id = gl.group_id
+       WHERE gl.library_project_id = ? AND p.id != ?
+       ORDER BY p.id ASC`,
+    )
+    .all(libraryProjectId, libraryProjectId) as { id: string; name: string }[];
 }
 
 export function getDesign(p: string): Design {
@@ -261,19 +512,123 @@ export function getProjectSnapshot(p: string): { design: Design; boards: Record<
   return { design, boards };
 }
 
-export function createProject(id: string, name: string, templateDir = join(ROOT, 'template', 'example')) {
+export function createProject(
+  id: string,
+  name: string,
+  templateDir = join(ROOT, 'template', 'example'),
+  opts: { groupId?: string | null; isLibrary?: boolean; preset?: string } = {},
+) {
   if (!/^[a-z0-9-]+$/.test(id)) throw new Error('id 只能用小写字母、数字和 -');
   if (hasProject(id)) throw new Error('已有同名项目');
+  if (opts.groupId && !hasGroup(opts.groupId)) throw new Error(`没有分组 ${opts.groupId}`);
   const displayName = String(name || id).trim() || id;
-  if (existsSync(join(templateDir, 'design.json'))) {
-    importLegacyProjectTo(db(), templateDir, { id, name: displayName, overwrite: false });
+  const now = new Date().toISOString();
+  // 基于内置官方预设创建组件库（如 antd / shadcn / apple）
+  if (opts.preset) {
+    const preset = getLibraryPreset(opts.preset);
+    if (!preset) throw new Error(`未知内置组件库预设：${opts.preset}`);
+    inTx(db(), () => {
+      db()
+        .prepare('INSERT INTO projects (id, name, pages_json, vars_json, themes_json, group_id, is_library, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(
+          id,
+          displayName,
+          JSON.stringify(preset.design.pages),
+          JSON.stringify(preset.design.vars ?? {}),
+          JSON.stringify(preset.design.themes ?? {}),
+          opts.groupId ?? null,
+          1,
+          now,
+          now,
+        );
+      const insBoard = db().prepare('INSERT INTO boards (project_id, id, name, width, height, tree_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+      for (const [bid, node] of Object.entries(preset.boards)) {
+        insBoard.run(id, bid, typeof node.name === 'string' && node.name ? node.name : bid, Number(node.width) || 1440, Number(node.height) || 900, dump(node), now);
+      }
+    });
     return;
   }
-  const now = new Date().toISOString();
+  // 新建独立组件库时，初始化专属「00 组件库」画板与示例组件（开箱即可被 Team 绑定复用）
+  if (opts.isLibrary) {
+    const vars = {
+      brand: { type: 'color', value: '#1f6fff' },
+      surface: { type: 'color', value: '#ffffff' },
+      text: { type: 'color', value: '#18191c' },
+      muted: { type: 'color', value: '#61666d' },
+      line: { type: 'color', value: '#e3e5e7' },
+    };
+    const board: Node = {
+      id: 'components',
+      type: 'frame',
+      name: '基础组件',
+      width: 1440,
+      height: 900,
+      layout: 'vertical',
+      gap: 24,
+      padding: 48,
+      fill: '#f7f8fa',
+      children: [
+        { id: 'lib-title', type: 'text', name: '标题', content: `${displayName} · 组件库`, fontSize: 28, fontWeight: '600', fill: '$text' },
+        { id: 'lib-sub', type: 'text', name: '说明', content: '在此画板中创建并标记 reusable: true 的组件，绑定到 Team 后组内所有项目均可实时复用。', fontSize: 14, fill: '$muted' },
+        {
+          id: 'btn-row',
+          type: 'frame',
+          name: '按钮组件示例',
+          layout: 'horizontal',
+          gap: 16,
+          alignItems: 'center',
+          children: [
+            {
+              id: 'btn-primary',
+              type: 'frame',
+              name: '◆ 主按钮',
+              reusable: true,
+              layout: 'horizontal',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: [10, 20],
+              cornerRadius: 8,
+              fill: '$brand',
+              children: [{ id: 'btn-primary-lbl', type: 'text', name: '文字', content: '主要操作', fontSize: 14, fontWeight: '600', fill: '#ffffff' }],
+            },
+            {
+              id: 'btn-secondary',
+              type: 'frame',
+              name: '◆ 次按钮',
+              reusable: true,
+              layout: 'horizontal',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: [10, 20],
+              cornerRadius: 8,
+              fill: '$surface',
+              stroke: '$line',
+              strokeWidth: 1,
+              children: [{ id: 'btn-secondary-lbl', type: 'text', name: '文字', content: '次要操作', fontSize: 14, fontWeight: '500', fill: '$text' }],
+            },
+          ],
+        },
+      ],
+    };
+    inTx(db(), () => {
+      db()
+        .prepare('INSERT INTO projects (id, name, pages_json, vars_json, themes_json, group_id, is_library, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(id, displayName, JSON.stringify([{ name: '00 组件库', boards: ['components'] }]), JSON.stringify(vars), '{}', null, 1, now, now);
+      db()
+        .prepare('INSERT INTO boards (project_id, id, name, width, height, tree_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(id, 'components', '基础组件', 1440, 900, dump(board), now);
+    });
+    return;
+  }
+  if (existsSync(join(templateDir, 'design.json'))) {
+    importLegacyProjectTo(db(), templateDir, { id, name: displayName, overwrite: false });
+    if (opts.groupId) setProjectGroup(id, opts.groupId);
+    return;
+  }
   inTx(db(), () => {
     db()
-      .prepare('INSERT INTO projects (id, name, pages_json, vars_json, themes_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(id, displayName, JSON.stringify([{ name: '00 开始', boards: ['home'] }]), '{}', '{}', now, now);
+      .prepare('INSERT INTO projects (id, name, pages_json, vars_json, themes_json, group_id, is_library, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, displayName, JSON.stringify([{ name: '00 开始', boards: ['home'] }]), '{}', '{}', opts.groupId ?? null, 0, now, now);
     const home: Node = { id: 'home', type: 'frame', name: '首页', width: 1440, height: 900, layout: 'vertical', fill: '#ffffff', children: [] };
     db()
       .prepare('INSERT INTO boards (project_id, id, name, width, height, tree_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')

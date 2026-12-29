@@ -38,6 +38,11 @@ dboard revert <项目> [历史id]             # 撤销自己刚才的改动
 dboard asset list|add|rm <项目> ...      # 管理项目图片资源（节点里写 "images/x.png"）
 dboard export-project <项目> [out.dboard] # 导出单项目 .dboard 文件
 dboard import-project <file.dboard>      # 导入单项目 .dboard 文件
+dboard groups                            # 列出 Team 及各自绑定的多个组件库
+dboard group create|delete|assign|bind-lib|unbind-lib|set-libs ...  # 管理 Team 与多组件库绑定
+dboard presets · dboard add-preset <antd|shadcn|apple>   # 查看/一键添加官方内置组件库
+dboard new-library <id> <名称> [--preset ...]            # 新建独立组件库
+dboard library <项目> on|off             # 将已有项目转入/移出组件库
 dboard open <项目> [画板或节点id]          # 让 app 跳过去给用户看
 ```
 
@@ -61,6 +66,7 @@ dboard open <项目> [画板或节点id]          # 让 app 跳过去给用户�
 
 - 组件：节点标 `reusable: true`。改组件本身（`U(组件id, …)`），所有实例一起变。
 - 实例：`{ type: "ref", ref: 组件id, …覆盖属性 }`，画按钮、标签、导航项这类元素优先放实例，不要复制一份。
+- **跨组件库引用**：项目归属到某个项目组且该组绑定了多个组件库后，可用 `dboard components <项目>` 查看到所有绑定的外部组件库组件（引用格式为 `库id:组件id`），直接写 `{ type: "ref", ref: "库id:组件id" }` 即可跨项目复用，组件库更新会实时同步。
 - 实例里的节点 id 是 `实例id/组件内id`（`dboard tree` 里能看到）。`U("实例id/组件内id", { content: "保存" })` 只改这个实例，存在实例的 `descendants` 里。
 - 还有实例在用的组件删不掉；先 `X(实例id)` 解除关联或删掉实例。
 - 新的可复用元素：先在组件库页画好并标 `reusable: true`，再到画板里放实例。

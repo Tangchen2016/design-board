@@ -54,7 +54,7 @@ const alive = async () => {
 };
 
 // 谁在改：显示在 app 的历史里。--by 优先，其次按环境变量猜
-const BOOL_FLAGS = new Set(['overwrite']);
+const BOOL_FLAGS = new Set(['overwrite', 'library']);
 const flags = {};
 const pos = [];
 for (let i = 0; i < args.length; i++) {
@@ -122,7 +122,21 @@ const HELP = `dboard — 操作 Design Board app 的命令行（需要 app 开�
           节点写 theme: { mode: "dark" } 固定用某套风格
   OPS
   dboard revert <项目> [历史id]            撤销最近一次（或撤到某条历史之前）
-  dboard new-project <id> <名称>
+  dboard new-project <id> <名称> [--group 组id]
+  dboard new-library <id> <名称> [--preset antd|shadcn|apple]   新建组件库（可基于官方预设派生）
+  dboard presets                           列出内置官方组件库预设（Ant Design 5 / shadcn/ui / Apple HIG）
+  dboard add-preset <预设id> [--id 新id] [--name 新名]          一键添加内置组件库到工作区
+
+项目组与多组件库
+  dboard groups                            列出所有项目组及绑定的组件库
+  dboard group create <id> <名称> [--desc 说明]   新建项目组
+  dboard group delete <id>                 删除项目组（组内项目变为未分组）
+  dboard group assign <项目> <组id|none>   分配项目到指定分组（none 移出分组）
+  dboard group bind-lib <组id> <库项目id>  为项目组绑定组件库（可多次绑定多个）
+  dboard group unbind-lib <组id> <库项目id> 解除组件库绑定
+  dboard group set-libs <组id> <库1,库2>   按顺序一次性配置多个组件库（none 清空）
+  dboard library <项目> <on|off>           标记/取消项目为组件库
+  （跨库引用实例写法：I(父id, { type: "ref", ref: "库id:组件id" })）
 
 资源与导入导出
   dboard asset list <项目>                 查看项目图片资源
@@ -143,7 +157,10 @@ const design = async (p) => api(`/design?p=${p}`);
 
 switch (cmd) {
   case 'projects':
-    for (const x of await api('/projects')) console.log(`${x.id}\t${x.name}\t${x.editable ? '可改' : '只读'}`);
+    for (const x of await api('/projects')) {
+      const tags = [x.isLibrary ? '◆组件库' : '', x.groupId ? `组:${x.groupName ?? x.groupId}(${x.groupId})` : ''].filter(Boolean).join('  ');
+      console.log(`${x.id}\t${x.name}\t${x.editable ? '可改' : '只读'}${tags ? `\t${tags}` : ''}`);
+    }
     break;
   case 'boards': {
     const [rawP, kw] = pos;
@@ -175,8 +192,11 @@ switch (cmd) {
   case 'components': {
     const p = await need(pos[0]);
     const list = await api(`/components?p=${p}`);
-    if (!list.length) console.log('还没有组件。给节点加 reusable: true 就成了组件，组件统一放在「组件库」页面');
-    for (const c of list) console.log(`${c.id}\t${c.name}\t${c.uses} 处实例\t${c.page} / ${c.board}`);
+    if (!list.length) console.log('还没有组件。给节点加 reusable: true 就成了组件，或给所属项目组绑定组件库');
+    for (const c of list) {
+      const src = c.library ? `组件库:${c.libraryName ?? c.library}` : '本项目';
+      console.log(`${c.ref ?? c.id}\t${c.name}\t${c.uses} 处实例\t${src}\t${c.page ?? ''} / ${c.board}`);
+    }
     break;
   }
   case 'design': {
@@ -226,8 +246,81 @@ switch (cmd) {
   }
   case 'new-project': {
     const [id, name] = pos;
-    await api('/project/create', { id, name: name ?? id });
+    await api('/project/create', { id, name: name ?? id, groupId: flags.group ?? null, isLibrary: Boolean(flags.library) });
     console.log(`已新建项目 ${id}`);
+    break;
+  }
+  case 'new-library': {
+    const [id, name] = pos;
+    await api('/project/create', { id, name: name ?? id, isLibrary: true, ...(flags.preset ? { preset: flags.preset } : {}) });
+    console.log(`已新建组件库 ${id}${flags.preset ? `（基于预设 ${flags.preset}）` : ''}`);
+    break;
+  }
+  case 'presets': {
+    for (const p of await api('/library-presets')) {
+      console.log(`${p.id}\t${p.name}\t${p.componentCount} 组件\t${p.installed ? '已添加' : '未添加'}\t${p.category}`);
+    }
+    break;
+  }
+  case 'add-preset': {
+    const [preset] = pos;
+    if (!preset) die('用法：dboard add-preset <antd|shadcn|apple> [--id 自定义id] [--name 自定义名]');
+    const r = await api('/project/create', { preset, ...(flags.id ? { id: flags.id } : {}), ...(flags.name ? { name: flags.name } : {}), isLibrary: true });
+    console.log(`已添加内置组件库 ${r.id}`);
+    break;
+  }
+  case 'groups': {
+    const list = await api('/groups');
+    if (!list.length) console.log('还没有项目组，运行 dboard group create <id> <名称> 创建');
+    for (const g of list) {
+      const libs = g.libraries.length ? `组件库: ${g.libraries.map((l) => `${l.name}(${l.id})`).join(', ')}` : '未绑定组件库';
+      console.log(`${g.id}\t${g.name}\t${g.projectCount} 个项目\t${libs}`);
+    }
+    break;
+  }
+  case 'group': {
+    const [sub, a1, a2] = pos;
+    if (sub === 'create') {
+      if (!a1) die('用法：dboard group create <id> <名称> [--desc 说明]');
+      await api('/group/create', { id: a1, name: a2 ?? a1, description: flags.desc ?? '' });
+      console.log(`已新建项目组 ${a1}`);
+    } else if (sub === 'update') {
+      if (!a1) die('用法：dboard group update <id> [--name 新名] [--desc 新说明]');
+      await api('/group/update', { id: a1, ...(flags.name !== undefined ? { name: flags.name } : {}), ...(flags.desc !== undefined ? { description: flags.desc } : {}) });
+      console.log(`已更新项目组 ${a1}`);
+    } else if (sub === 'delete') {
+      if (!a1) die('用法：dboard group delete <id>');
+      await api('/group', { id: a1 }, 'DELETE');
+      console.log(`已删除项目组 ${a1}`);
+    } else if (sub === 'assign') {
+      if (!a1 || !a2) die('用法：dboard group assign <项目id> <组id|none>');
+      const p = await need(a1);
+      await api('/project/group', { p, groupId: a2 === 'none' ? null : a2 });
+      console.log(a2 === 'none' ? `已将项目 ${p} 移出分组` : `已将项目 ${p} 加入分组 ${a2}`);
+    } else if (sub === 'bind-lib') {
+      if (!a1 || !a2) die('用法：dboard group bind-lib <组id> <组件库项目id>');
+      await api('/group/bind-lib', { groupId: a1, libraryId: a2 });
+      console.log(`已为分组 ${a1} 绑定组件库 ${a2}`);
+    } else if (sub === 'unbind-lib') {
+      if (!a1 || !a2) die('用法：dboard group unbind-lib <组id> <组件库项目id>');
+      await api('/group/unbind-lib', { groupId: a1, libraryId: a2 });
+      console.log(`已为分组 ${a1} 解除组件库 ${a2}`);
+    } else if (sub === 'set-libs') {
+      if (!a1 || !a2) die('用法：dboard group set-libs <组id> <库1,库2|none>');
+      const libraries = a2 === 'none' ? [] : a2.split(',').map((s) => s.trim()).filter(Boolean);
+      await api('/group/libraries', { groupId: a1, libraries });
+      console.log(`已更新分组 ${a1} 的组件库：${libraries.join(', ') || '（无）'}`);
+    } else {
+      die('用法：dboard group <create|update|delete|assign|bind-lib|unbind-lib|set-libs> ...');
+    }
+    break;
+  }
+  case 'library': {
+    const [rawP, state] = pos;
+    const p = await need(rawP);
+    if (!['on', 'off'].includes(state ?? '')) die('用法：dboard library <项目id> <on|off>');
+    await api('/project/library', { p, isLibrary: state === 'on' });
+    console.log(state === 'on' ? `已将 ${p} 标记为组件库` : `已取消 ${p} 的组件库标记`);
     break;
   }
   case 'asset': {

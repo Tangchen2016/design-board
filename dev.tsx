@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { Icon } from './icons';
 import { type PenNode, resolveColor } from './pen-runtime';
-import { components, nodeOf, parentOfNode, project, theme, vars } from './project';
+import { nodeOf, parentOfNode, project, refMeta, theme, vars } from './project';
 
 type Fill = string | { type: string; [k: string]: unknown };
 type Shadow = { type: string; offset?: { x: number; y: number }; blur?: number; spread?: number; color?: string; inner?: boolean };
@@ -398,7 +398,7 @@ export function DevInspect({ board, id, box, onGoto }: { board: string; id: stri
   const parent = parentOfNode(board, id);
   const parentDir = parent?.type === 'frame' ? String(parent.layout ?? 'horizontal') : 'none';
   const isBoard = n.id === board;
-  const comp = n.ref ? components().find((c) => c.id === n.ref) : null;
+  const meta = n.ref ? refMeta(String(n.ref)) : null;
   const colors = extractColors(n);
   const img = extractImage(n);
   const svg = extractSvg(n);
@@ -434,14 +434,18 @@ export function DevInspect({ board, id, box, onGoto }: { board: string; id: stri
       </div>
 
       {/* 组件来源 */}
-      {Boolean(n.ref) && (
+      {Boolean(n.ref) && meta && (
         <div className="cv-comp cv-comp-inst">
           <div className="row" style={{ gap: 6 }}>
             <Icon name="component" size={13} />
-            <span className="grow cv-ellipsis">组件实例 · {comp?.name.replace(/^◆\s*/, '') ?? String(n.ref)}</span>
+            <span className="grow cv-ellipsis">
+              {meta.libName ? `组件库 · ${meta.libName} / ` : '组件实例 · '}
+              {meta.compName.replace(/^◆\s*/, '')}
+            </span>
           </div>
+          {meta.libId && <div className="faint mono" style={{ fontSize: 10.5, marginTop: 3 }}>{String(n.ref)}</div>}
           <button type="button" className="btn sm" style={{ marginTop: 8 }} onClick={() => onGoto(String(n.ref))}>
-            跳到组件定义
+            {meta.libId ? '打开组件库定义' : '跳到组件定义'}
           </button>
         </div>
       )}

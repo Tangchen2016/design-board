@@ -1,4 +1,4 @@
-import { collect, defaultTheme, expand, find, type N, type Themes, uses } from './components';
+import { buildCatalog, collect, defaultTheme, expand, find, type N, type Themes, uses } from './components';
 import { type PenDoc, type PenNode, renderBoard, type Theme } from './pen-runtime';
 import { type FC, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 
@@ -6,11 +6,28 @@ import { type FC, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 export type BoardDef = { id: string; group: string; title: string; Board: FC; w?: number; h?: number };
 export const hOf = (b: BoardDef) => b.h ?? 900;
 export const wOf = (b: BoardDef) => b.w ?? 1440;
-export type ProjectInfo = { id: string; name: string };
+export type ProjectInfo = {
+  id: string;
+  name: string;
+  groupId?: string | null;
+  groupName?: string | null;
+  isLibrary?: boolean;
+  componentCount?: number;
+  boundGroups?: { id: string; name: string }[];
+};
+export type GroupInfo = { id: string; name: string; description: string; projectCount: number; libraries: { id: string; name: string; sortOrder: number }[] };
+export type LibraryCompDef = { id: string; name: string; board: string; page: string; node: PenNode };
+export type LibraryInfo = { id: string; name: string; vars: PenDoc['vars']; themes: Themes; components: LibraryCompDef[] };
 
-// 项目 = projects/<id>/：project.json 写名称，design.json 记页面，boards/<画板>.json 是节点树
-/** 图层格式（同 Pen）：design.json 记页面和变量，boards/<id>.json 是一块画板的节点树；数据从接口读，改动后原地刷新 */
-type DesignInfo = { vars: PenDoc['vars']; themes: Themes; pages: { name: string; boards: { id: string; title: string; w: number; h: number }[] }[] };
+// 项目数据存储在 SQLite（design-board.db）；数据从接口读，改动后原地刷新
+type DesignInfo = {
+  group?: { id: string; name: string } | null;
+  isLibrary?: boolean;
+  libraries?: LibraryInfo[];
+  vars: PenDoc['vars'];
+  themes: Themes;
+  pages: { name: string; boards: { id: string; title: string; w: number; h: number }[] }[];
+};
 const nodes = new Map<string, PenNode>(); // 原始节点树
 const views = new Map<string, PenNode>(); // 展开实例后的，渲染、选中都用它
 const subs = new Set<() => void>();
@@ -18,6 +35,9 @@ export let vars: PenDoc['vars'] = {};
 /** 风格维度和当前预览的风格（按项目记在本机） */
 export let themes: Themes = {};
 export let theme: Theme = {};
+export let projectGroup: { id: string; name: string } | null = null;
+export let projectIsLibrary = false;
+export let libraries: LibraryInfo[] = [];
 const themeKey = () => `design-board.theme.${project.id}`;
 // 节点里的图片写 images/x.png，按 /projects/<项目>/images/x.png 取
 let images: Record<string, string> = {};
@@ -26,11 +46,23 @@ const get = async (path: string) => {
   if (!r.ok) throw new Error((await r.json().catch(() => null))?.error ?? `读取失败（${r.status}）`);
   return r.json();
 };
-/** 变量和风格维度换成最新的；存的风格在维度里还有效才用，否则回到默认 */
+/** 变量、组件库和风格维度换成最新的；消费项目变量覆盖组件库变量 */
 const applyDesign = (d: DesignInfo) => {
-  const changed = JSON.stringify([vars, themes]) !== JSON.stringify([d.vars, d.themes ?? {}]);
-  vars = d.vars;
-  themes = d.themes ?? {};
+  const nextLibs = d.libraries ?? [];
+  // 合并变量：低优先级库在前、高优先级库在后、当前项目最高优先
+  const mergedVars: PenDoc['vars'] = {};
+  for (let i = nextLibs.length - 1; i >= 0; i--) Object.assign(mergedVars, nextLibs[i].vars ?? {});
+  Object.assign(mergedVars, d.vars ?? {});
+  const mergedThemes: Themes = {};
+  for (let i = nextLibs.length - 1; i >= 0; i--) Object.assign(mergedThemes, nextLibs[i].themes ?? {});
+  Object.assign(mergedThemes, d.themes ?? {});
+
+  const changed = JSON.stringify([vars, themes, libraries]) !== JSON.stringify([mergedVars, mergedThemes, nextLibs]);
+  projectGroup = d.group ?? null;
+  projectIsLibrary = Boolean(d.isLibrary);
+  libraries = nextLibs;
+  vars = mergedVars;
+  themes = mergedThemes;
   // 单块画板和打印页（截图、导出用）只认网址里的 theme，不跟着窗口里的预览变
   const want = isShot ? Object.fromEntries((q.get('theme') ?? '').split(',').map((x) => x.split(':'))) : JSON.parse(localStorage.getItem(themeKey()) ?? '{}');
   theme = { ...defaultTheme(themes), ...Object.fromEntries(Object.entries(want as Theme).filter(([k, v]) => themes[k]?.includes(v))) };
@@ -39,15 +71,20 @@ const applyDesign = (d: DesignInfo) => {
 /** 当前风格写成 mode:dark,accent:blue，放进画板网址 */
 export const themeText = () => Object.entries(theme).map(([k, v]) => `${k}:${v}`).join(',');
 /** 重新读改到的画板和变量（页面结构变了就整页刷新，由画布处理）；不传 ids 就全部重读 */
-export async function refresh(d: DesignInfo, ids = d.pages.flatMap((pg) => pg.boards.map((b) => b.id))) {
+export async function refresh(d: DesignInfo, ids = d.pages.flatMap((pg) => pg.boards.map((b) => b.id)), force = false) {
   await Promise.all(ids.map(async (id) => nodes.set(id, await get(`/__api/board?id=${id}`))));
-  rebuild(applyDesign(d)); // 变量变了，所有画板都要重画
+  rebuild(applyDesign(d) || force); // 变量或组件库变了，所有画板都要重画
 }
-/** 重新展开实例：组件改了，用到它的画板都要变，所以全量展开，只换掉真变了的 */
+const currentCatalog = () =>
+  buildCatalog(
+    nodes.values() as Iterable<N>,
+    libraries.map((l) => ({ id: l.id, name: l.name, roots: l.components.map((c) => c.node as N) })),
+  );
+/** 重新展开实例：组件或外部组件库改了，用到它的画板都要变，所以全量展开，只换掉真变了的 */
 function rebuild(force = false) {
-  const comps = collect(nodes.values() as Iterable<N>);
+  const catalog = currentCatalog();
   for (const [id, n] of nodes) {
-    const v = expand(n as N, comps) as PenNode;
+    const v = expand(n as N, catalog) as PenNode;
     if (force || JSON.stringify(v) !== JSON.stringify(views.get(id))) views.set(id, { ...v }); // 换新对象，强制重画
   }
   subs.forEach((f) => f());
@@ -57,10 +94,44 @@ export function setTheme(t: Theme) {
   localStorage.setItem(themeKey(), JSON.stringify(t));
   rebuild(true);
 }
-/** 组件库：项目里所有组件，带所在画板和实例数 */
+/** 本项目组件库：项目里所有组件，带所在画板和实例数 */
 export function components() {
-  const n = uses(nodes.values() as Iterable<N>);
-  return [...nodes.values()].flatMap((root) => [...collect([root as N]).values()].map((c) => ({ id: c.id, name: c.name ?? c.id, board: root.id, uses: n.get(c.id) ?? 0 })));
+  const cat = currentCatalog();
+  const n = uses(nodes.values() as Iterable<N>, cat);
+  return [...nodes.values()].flatMap((root) =>
+    [...collect([root as N]).values()].map((c) => ({ id: c.id, ref: c.id, name: c.name ?? c.id, board: root.id, uses: n.get(c.id) ?? 0 })),
+  );
+}
+/** 所属组绑定的外部组件库列表（含每个组件在当前项目里的实例数） */
+export function externalLibraries() {
+  const cat = currentCatalog();
+  const n = uses(nodes.values() as Iterable<N>, cat);
+  return libraries.map((l) => ({
+    id: l.id,
+    name: l.name,
+    components: l.components.map((c) => {
+      const ref = `${l.id}:${c.id}`;
+      return { id: c.id, ref, name: c.name, board: c.board, page: c.page, library: l.id, libraryName: l.name, uses: n.get(ref) ?? 0 };
+    }),
+  }));
+}
+/** 解析任意 ref（本项或 lib:comp）的名称和来源库信息 */
+export function refMeta(ref: string) {
+  const sep = ref.indexOf(':');
+  if (sep > 0) {
+    const libId = ref.slice(0, sep);
+    const compId = ref.slice(sep + 1);
+    const lib = libraries.find((l) => l.id === libId);
+    const comp = lib?.components.find((c) => c.id === compId);
+    return { libId, libName: lib?.name ?? libId, compId, compName: comp?.name ?? compId };
+  }
+  const local = components().find((c) => c.id === ref);
+  if (local) return { libId: undefined, libName: undefined, compId: local.id, compName: local.name };
+  for (const lib of libraries) {
+    const comp = lib.components.find((c) => c.id === ref);
+    if (comp) return { libId: lib.id, libName: lib.name, compId: comp.id, compName: comp.name };
+  }
+  return { libId: undefined, libName: undefined, compId: ref, compName: ref };
 }
 export const shape = (d: DesignInfo) => JSON.stringify(d.pages);
 export let designShape = '';

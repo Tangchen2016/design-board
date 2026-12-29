@@ -3,32 +3,45 @@ import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join, relative } from 'node:path';
 import type { Plugin } from 'vite';
-import { collect, expand, find, uses } from './components';
+import { buildCatalog, collect, expand, find, uses } from './components';
 import {
   addComment,
+  bindGroupLibrary,
+  createGroup,
   createProject,
   DATA_DIR,
   db,
   DB_FILE,
   deleteAsset,
   deleteComment,
+  deleteGroup,
   dumpProjectToDir,
   exportProjectToDboard,
   getAsset,
   getBoard,
   getDesign,
+  getLibraryConsumers,
+  getProjectGroupInfo,
+  getProjectLibraries,
   getProjectSnapshot,
   importProjectFromDboard,
   IS_APP,
   listAssets,
   listBoardMeta,
   listComments,
+  listGroups,
+  listLibraryPresets,
   listProjects,
   migrateLegacyDir,
   type OpChange,
   putAsset,
+  setGroupLibraries,
+  setProjectGroup,
+  setProjectLibrary,
+  unbindGroupLibrary,
+  updateGroup,
 } from './db';
-import { outline, type ProjectSnapshot, type runOps } from './doc';
+import { type Node, outline, type ProjectSnapshot, type runOps } from './doc';
 import { commit, history, PORT, revert, ROOT, serial, SHOT_HEADERS, validProject } from './store';
 
 export { PORT };
@@ -142,7 +155,7 @@ const runScript = (snapshot: ProjectSnapshot, code: string) =>
         fail(new Error(err.trim().split('\n').slice(0, 5).join(' ') || '脚本超时或异常退出'));
       }
     });
-    p.stdin.end(JSON.stringify({ design: snapshot.design, boards: snapshot.boards, code }));
+    p.stdin.end(JSON.stringify({ design: snapshot.design, boards: snapshot.boards, libraries: snapshot.libraries ?? [], code }));
   });
 
 // 项目图片资源：/projects/<项目>/<相对路径>，从 SQLite assets 表读取并附带 ETag 缓存
@@ -184,11 +197,16 @@ use('/__poll', (req, res) => {
 });
 
 use('/__new-project', async (req, res) => {
-  const { id, name } = (await body(req)) as { id: string; name: string };
+  const { id, name, groupId, isLibrary } = (await body(req)) as { id: string; name: string; groupId?: string | null; isLibrary?: boolean };
   if (!/^[a-z0-9-]+$/.test(id ?? '')) return send(res, { error: 'id 只能用小写字母、数字和 -' }, 400);
   if (validProject(id)) return send(res, { error: '已有同名项目' }, 409);
-  createProject(id, name);
-  send(res, { ok: true, id });
+  try {
+    createProject(id, name, undefined, { groupId: groupId ?? null, isLibrary: Boolean(isLibrary) });
+    notify('db:changed', { p: id, by: '你', summary: '新建项目', boards: [] });
+    send(res, { ok: true, id });
+  } catch (e) {
+    send(res, { error: (e as Error).message }, 400);
+  }
 });
 
 // Agent 接入：查看 / 安装 design-board skill（逻辑在 bin/dboard.mjs，这里只转调）
@@ -240,14 +258,109 @@ use('/__api', async (req, res) => {
   const fail = (error: string, code = 400) => send(res, { error }, code);
 
   if (route === 'POST /project/create') {
-    const { id, name } = b as { id: string; name: string };
-    if (!/^[a-z0-9-]+$/.test(id ?? '')) return fail('id 只能用小写字母、数字和 -');
+    const { id: rawId, name: rawName, groupId, isLibrary, preset } = b as {
+      id?: string;
+      name?: string;
+      groupId?: string | null;
+      isLibrary?: boolean;
+      preset?: string;
+    };
+    const presetMeta = preset ? listLibraryPresets().find((x) => x.id === preset) : undefined;
+    if (preset && !presetMeta) return fail(`未知内置组件库预设：${preset}`);
+    const id = String(rawId || presetMeta?.id || '').trim();
+    const name = String(rawName || presetMeta?.name || id).trim();
+    if (!/^[a-z0-9-]+$/.test(id)) return fail('id 只能用小写字母、数字和 -');
     if (validProject(id)) return fail('已有同名项目', 409);
-    createProject(id, name);
-    notify('db:changed', { p: id, by: String(b.by ?? 'Agent'), summary: '新建项目', boards: [] });
+    try {
+      createProject(id, name, undefined, { groupId: groupId ?? null, isLibrary: Boolean(isLibrary || preset), preset });
+    } catch (e) {
+      return fail((e as Error).message, 400);
+    }
+    notify('db:changed', { p: id, by: String(b.by ?? 'Agent'), summary: preset ? `添加内置组件库 ${name}` : '新建项目', boards: [] });
     return send(res, { ok: true, id });
   }
+  if (route === 'GET /library-presets') {
+    return send(res, listLibraryPresets().map((x) => ({ ...x, installed: validProject(x.id) })));
+  }
   if (route === 'GET /projects') return send(res, listProjects());
+  if (route === 'GET /groups') return send(res, listGroups());
+  if (route === 'POST /group/create') {
+    try {
+      const g = createGroup(String(b.id ?? ''), String(b.name ?? ''), String(b.description ?? ''));
+      notify('db:groups', { action: 'create', id: g.id });
+      return send(res, { ok: true, group: g });
+    } catch (e) {
+      return fail((e as Error).message, 400);
+    }
+  }
+  if (route === 'POST /group/update') {
+    try {
+      updateGroup(String(b.id ?? ''), {
+        name: b.name !== undefined ? String(b.name) : undefined,
+        description: b.description !== undefined ? String(b.description) : undefined,
+      });
+      notify('db:groups', { action: 'update', id: String(b.id ?? '') });
+      return send(res, { ok: true });
+    } catch (e) {
+      return fail((e as Error).message, 400);
+    }
+  }
+  if (route === 'DELETE /group') {
+    try {
+      deleteGroup(String(b.id ?? ''));
+      notify('db:groups', { action: 'delete', id: String(b.id ?? '') });
+      return send(res, { ok: true });
+    } catch (e) {
+      return fail((e as Error).message, 400);
+    }
+  }
+  if (route === 'POST /group/bind-lib') {
+    try {
+      bindGroupLibrary(String(b.groupId ?? ''), String(b.libraryId ?? ''), b.sortOrder !== undefined ? Number(b.sortOrder) : undefined);
+      notify('db:groups', { action: 'bind-lib', groupId: String(b.groupId ?? ''), libraryId: String(b.libraryId ?? '') });
+      return send(res, { ok: true });
+    } catch (e) {
+      return fail((e as Error).message, 400);
+    }
+  }
+  if (route === 'POST /group/unbind-lib') {
+    try {
+      unbindGroupLibrary(String(b.groupId ?? ''), String(b.libraryId ?? ''));
+      notify('db:groups', { action: 'unbind-lib', groupId: String(b.groupId ?? ''), libraryId: String(b.libraryId ?? '') });
+      return send(res, { ok: true });
+    } catch (e) {
+      return fail((e as Error).message, 400);
+    }
+  }
+  if (route === 'POST /group/libraries') {
+    if (!Array.isArray(b.libraries)) return fail('libraries 必须是字符串数组');
+    try {
+      setGroupLibraries(String(b.groupId ?? ''), b.libraries.map(String));
+      notify('db:groups', { action: 'libraries', groupId: String(b.groupId ?? '') });
+      return send(res, { ok: true });
+    } catch (e) {
+      return fail((e as Error).message, 400);
+    }
+  }
+  if (route === 'POST /project/group') {
+    try {
+      const gid = b.groupId === null || b.groupId === '' || b.groupId === undefined ? null : String(b.groupId);
+      setProjectGroup(String(b.p ?? ''), gid);
+      notify('db:groups', { action: 'assign', p: String(b.p ?? ''), groupId: gid });
+      return send(res, { ok: true });
+    } catch (e) {
+      return fail((e as Error).message, 400);
+    }
+  }
+  if (route === 'POST /project/library') {
+    try {
+      setProjectLibrary(String(b.p ?? ''), Boolean(b.isLibrary));
+      notify('db:groups', { action: 'library', p: String(b.p ?? ''), isLibrary: Boolean(b.isLibrary) });
+      return send(res, { ok: true });
+    } catch (e) {
+      return fail((e as Error).message, 400);
+    }
+  }
   if (route === 'POST /project/import') {
     const file = String(b.file ?? '');
     if (!file) return fail('缺少文件路径 file');
@@ -278,12 +391,21 @@ use('/__api', async (req, res) => {
   if (!validProject(p)) return fail(`没有项目 ${p}`);
   const done = (r: Record<string, unknown>) => send(res, r, 'error' in r && r.error ? 422 : 200);
 
+  const loadFull = () => {
+    const snap = getProjectSnapshot(p);
+    const libs = getProjectLibraries(p);
+    const all = snap.design.pages.flatMap((pg) => pg.boards.map((bid) => snap.boards[bid]).filter(Boolean));
+    const catalog = buildCatalog(
+      all,
+      libs.map((l) => ({ id: l.id, name: l.name, roots: Object.values(l.boards) })),
+    );
+    return { ...snap, libs, all, catalog };
+  };
+
   const locate = (id: string) => {
-    const { design, boards } = getProjectSnapshot(p);
-    const all = design.pages.flatMap((pg) => pg.boards.map((bid) => boards[bid]).filter(Boolean));
-    const comps = collect(all);
+    const { all, catalog } = loadFull();
     for (const root of all) {
-      const n = find(expand(root, comps), id);
+      const n = find(expand(root, catalog), id);
       if (n) return { board: root.id, node: n };
     }
     return null;
@@ -294,8 +416,25 @@ use('/__api', async (req, res) => {
     if (url.pathname === '/assets') return send(res, listAssets(p));
     if (url.pathname === '/design') {
       const d = getDesign(p);
+      const { group, isLibrary } = getProjectGroupInfo(p);
+      const libs = getProjectLibraries(p).map((l) => {
+        const lBoards = l.design.pages.flatMap((pg) => pg.boards.map((bid) => l.boards[bid]).filter(Boolean));
+        const components = lBoards.flatMap((root) =>
+          [...collect([root]).values()].map((c) => ({
+            id: c.id,
+            name: c.name ?? c.id,
+            board: root.id,
+            page: l.design.pages.find((pg) => pg.boards.includes(root.id))?.name ?? '',
+            node: c,
+          })),
+        );
+        return { id: l.id, name: l.name, vars: l.design.vars ?? {}, themes: l.design.themes ?? {}, components };
+      });
       const metaMap = new Map(listBoardMeta(p).map((m) => [m.id, m]));
       return send(res, {
+        group,
+        isLibrary,
+        libraries: libs,
         vars: d.vars ?? {},
         themes: d.themes ?? {},
         pages: d.pages.map((pg) => ({
@@ -318,21 +457,37 @@ use('/__api', async (req, res) => {
       return hit ? send(res, { board: hit.board, node: hit.node }) : fail(`找不到节点 ${b.id}`);
     }
     if (url.pathname === '/components') {
-      const { design, boards } = getProjectSnapshot(p);
-      const all = design.pages.flatMap((pg) => pg.boards.map((bid) => boards[bid]).filter(Boolean));
-      const n = uses(all);
-      return send(
-        res,
-        all.flatMap((root) =>
-          [...collect([root]).values()].map((c) => ({
-            id: c.id,
-            name: c.name ?? c.id,
-            board: root.id,
-            page: design.pages.find((pg) => pg.boards.includes(root.id))?.name,
-            uses: n.get(c.id) ?? 0,
-          })),
-        ),
+      const { design, all, libs, catalog } = loadFull();
+      const n = uses(all, catalog);
+      const localList = all.flatMap((root) =>
+        [...collect([root]).values()].map((c) => ({
+          id: c.id,
+          ref: c.id,
+          name: c.name ?? c.id,
+          board: root.id,
+          page: design.pages.find((pg) => pg.boards.includes(root.id))?.name,
+          uses: n.get(c.id) ?? 0,
+        })),
       );
+      const externalList = libs.flatMap((l) => {
+        const lBoards = l.design.pages.flatMap((pg) => pg.boards.map((bid) => l.boards[bid]).filter(Boolean));
+        return lBoards.flatMap((root) =>
+          [...collect([root]).values()].map((c) => {
+            const ref = `${l.id}:${c.id}`;
+            return {
+              id: c.id,
+              ref,
+              name: c.name ?? c.id,
+              board: root.id,
+              page: l.design.pages.find((pg) => pg.boards.includes(root.id))?.name,
+              uses: n.get(ref) ?? 0,
+              library: l.id,
+              libraryName: l.name,
+            };
+          }),
+        );
+      });
+      return send(res, [...localList, ...externalList]);
     }
     if (url.pathname === '/tree') {
       const depth = b.depth ? Number(b.depth) : 99;
@@ -411,7 +566,12 @@ use('/__api', async (req, res) => {
     const code = b.code;
     // 从读设计稿到写入是一整段，两个 Agent 同时改也不会互相覆盖
     return serial(async () => {
-      const snapshot = getProjectSnapshot(p);
+      const base = getProjectSnapshot(p);
+      const libs = getProjectLibraries(p);
+      const snapshot: ProjectSnapshot = {
+        ...base,
+        libraries: libs.map((l) => ({ id: l.id, name: l.name, boards: l.boards })),
+      };
       let r: ReturnType<typeof runOps>;
       try {
         r = await runScript(snapshot, code);
@@ -420,6 +580,40 @@ use('/__api', async (req, res) => {
       }
       if (r.errs.length) return send(res, { error: '节点结构不对，什么都没改', details: r.errs.slice(0, 30) }, 422);
       if (!r.changes.length) return send(res, { ok: true, log: r.log, note: '没有改动' });
+
+      // 若当前项目是组件库，拦截删除仍被组内其他项目引用的组件
+      const consumers = getLibraryConsumers(p);
+      if (consumers.length) {
+        const beforeComps = collect(Object.values(base.boards));
+        const nextBoards: Record<string, Node> = { ...base.boards };
+        for (const ch of r.changes) {
+          if (ch.kind === 'board') {
+            if (ch.content === null) delete nextBoards[ch.id];
+            else nextBoards[ch.id] = ch.content;
+          }
+        }
+        const afterComps = collect(Object.values(nextBoards));
+        const removedComps = [...beforeComps.values()].filter((c) => !afterComps.has(c.id));
+        if (removedComps.length) {
+          const conflicts: string[] = [];
+          for (const consumer of consumers) {
+            const cSnap = getProjectSnapshot(consumer.id);
+            const cLibs = getProjectLibraries(consumer.id);
+            const cAll = Object.values(cSnap.boards);
+            const cCat = buildCatalog(
+              cAll,
+              cLibs.map((l) => ({ id: l.id, name: l.name, roots: Object.values(l.boards) })),
+            );
+            const u = uses(cAll, cCat);
+            for (const rc of removedComps) {
+              const cnt = u.get(`${p}:${rc.id}`) ?? 0;
+              if (cnt > 0) conflicts.push(`项目「${consumer.name}」(${consumer.id}) 仍有 ${cnt} 处引用组件「${rc.name ?? rc.id}」(${p}:${rc.id})`);
+            }
+          }
+          if (conflicts.length) return send(res, { error: '组件仍被组内其他项目使用，无法删除', details: conflicts }, 422);
+        }
+      }
+
       const c = await commit(p, r.changes, { by: String(b.by ?? 'Agent'), summary, boards: r.boards, validate: b.validate !== false }, notify);
       return send(res, { ...c, log: r.log, boards: r.boards }, 'error' in c && c.error ? 422 : 200);
     });
