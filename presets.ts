@@ -1,5 +1,7 @@
 // 内置官方组件库预设（零外部依赖，输出标准 Pen 节点树 + 明暗双主题 Design Tokens）
 // 每个预设都经过 doc.ts validate() 严格校验，安装后即为普通可编辑组件库，可被多个 Team 绑定复用
+import type { ComponentCodeSpec } from './code-connect';
+import type { LibraryCodeConfig } from './db';
 import type { Design, Node } from './doc';
 
 export type LibraryPresetMeta = {
@@ -16,6 +18,7 @@ export type LibraryPresetMeta = {
 export type LibraryPresetData = LibraryPresetMeta & {
   design: Design;
   boards: Record<string, Node>;
+  codeConfig?: LibraryCodeConfig;
 };
 
 const tv = (light: string, dark: string) => ({
@@ -36,8 +39,16 @@ function scopeIds(prefix: string, n: Node, isRoot = true): Node {
   };
 }
 
-const comp = (id: string, name: string, body: { type: string; children?: Node[]; [k: string]: unknown }): Node =>
+const comp = (id: string, name: string, body: { type: string; children?: Node[]; code?: ComponentCodeSpec; [k: string]: unknown }): Node =>
   scopeIds(id, { ...body, id, name: `◆ ${name}`, reusable: true }, true);
+
+const ANTD_BTN_SCHEMA: ComponentCodeSpec['propSchema'] = {
+  type: { type: 'enum', label: '类型', options: ['primary', 'default', 'dashed', 'text', 'link'] },
+  size: { type: 'enum', label: '尺寸', options: ['small', 'middle', 'large'] },
+  danger: { type: 'boolean', label: '危险态' },
+  disabled: { type: 'boolean', label: '禁用' },
+  loading: { type: 'boolean', label: '加载中' },
+};
 
 const section = (id: string, title: string, items: Node[], gap = 16): Node => ({
   id: `sec-${id}`,
@@ -119,32 +130,39 @@ function buildAntd(): Omit<LibraryPresetData, 'boardCount' | 'componentCount'> {
         comp('btn-primary', '主按钮 Primary', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', justifyContent: 'center', height: 32, padding: [0, 15], cornerRadius: 6, fill: '$brand',
           effect: { type: 'shadow', offset: { x: 0, y: 2 }, blur: 0, color: '#0591ff1a' },
+          code: { component: 'Button', props: { type: 'primary' }, propSchema: ANTD_BTN_SCHEMA, slots: { children: { node: 'btn-primary-label' } }, targets: { vue: { component: 'a-button', importName: 'Button' } } },
           children: [{ id: 'label', type: 'text', content: '主要按钮', fontSize: 14, fontWeight: '500', fill: '#ffffff' }],
         }),
         comp('btn-default', '默认按钮 Default', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', justifyContent: 'center', height: 32, padding: [0, 15], cornerRadius: 6, fill: '$surface', stroke: '$border', strokeWidth: 1,
+          code: { component: 'Button', props: { type: 'default' }, propSchema: ANTD_BTN_SCHEMA, slots: { children: { node: 'btn-default-label' } }, targets: { vue: { component: 'a-button', importName: 'Button' } } },
           children: [{ id: 'label', type: 'text', content: '默认按钮', fontSize: 14, fill: '$text' }],
         }),
         comp('btn-dashed', '虚线按钮 Dashed', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', justifyContent: 'center', height: 32, padding: [0, 15], cornerRadius: 6, fill: '$surface', stroke: '$border', strokeWidth: 1, strokeStyle: 'dashed',
+          code: { component: 'Button', props: { type: 'dashed' }, propSchema: ANTD_BTN_SCHEMA, slots: { children: { node: 'btn-dashed-label' } }, targets: { vue: { component: 'a-button', importName: 'Button' } } },
           children: [{ id: 'label', type: 'text', content: '虚线按钮', fontSize: 14, fill: '$text' }],
         }),
         comp('btn-danger', '危险按钮 Danger', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', justifyContent: 'center', height: 32, padding: [0, 15], cornerRadius: 6, fill: '$error',
+          code: { component: 'Button', props: { type: 'primary', danger: true }, propSchema: ANTD_BTN_SCHEMA, slots: { children: { node: 'btn-danger-label' } }, targets: { vue: { component: 'a-button', importName: 'Button' } } },
           children: [{ id: 'label', type: 'text', content: '删除操作', fontSize: 14, fontWeight: '500', fill: '#ffffff' }],
         }),
         comp('btn-text', '文字按钮 Text', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', justifyContent: 'center', height: 32, padding: [0, 12], cornerRadius: 6,
+          code: { component: 'Button', props: { type: 'link' }, propSchema: ANTD_BTN_SCHEMA, slots: { children: { node: 'btn-text-label' } }, targets: { vue: { component: 'a-button', importName: 'Button' } } },
           children: [{ id: 'label', type: 'text', content: '链接操作', fontSize: 14, fill: '$brand' }],
         }),
       ]),
       section('inputs', 'Input / Select 输入与选择', [
         comp('input', '输入框 Input', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', width: 240, height: 32, padding: [0, 11], cornerRadius: 6, fill: '$surface', stroke: '$border', strokeWidth: 1,
+          code: { component: 'Input', props: { placeholder: '请输入内容' }, propSchema: { placeholder: { type: 'string', label: '占位提示' }, size: { type: 'enum', label: '尺寸', options: ['small', 'middle', 'large'] }, allowClear: { type: 'boolean', label: '允许清空' }, disabled: { type: 'boolean', label: '禁用' } }, slots: { placeholder: { node: 'input-placeholder' } }, targets: { vue: { component: 'a-input', importName: 'Input', propsMap: { value: 'v-model:value' } } } },
           children: [{ id: 'placeholder', type: 'text', content: '请输入内容', fontSize: 14, fill: '$text-3' }],
         }),
         comp('input-search', '搜索框 Search', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', gap: 8, width: 260, height: 32, padding: [0, 11], cornerRadius: 6, fill: '$surface', stroke: '$border', strokeWidth: 1,
+          code: { component: 'Input.Search', props: { placeholder: '搜索关键字或编号', allowClear: true }, propSchema: { placeholder: { type: 'string', label: '占位提示' }, allowClear: { type: 'boolean', label: '允许清空' }, enterButton: { type: 'boolean', label: '搜索按钮' } }, slots: { placeholder: { node: 'input-search-placeholder' } }, targets: { vue: { component: 'a-input-search', importName: 'InputSearch' } } },
           children: [
             { id: 'ic', type: 'svg', width: 14, height: 14, fill: '$text-3', content: SVG_SEARCH },
             { id: 'placeholder', type: 'text', content: '搜索关键字或编号', fontSize: 14, fill: '$text-3' },
@@ -152,6 +170,7 @@ function buildAntd(): Omit<LibraryPresetData, 'boardCount' | 'componentCount'> {
         }),
         comp('select', '下拉框 Select', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', justifyContent: 'space_between', width: 220, height: 32, padding: [0, 11], cornerRadius: 6, fill: '$surface', stroke: '$border', strokeWidth: 1,
+          code: { component: 'Select', props: { defaultValue: 'all', placeholder: '全部状态' }, propSchema: { placeholder: { type: 'string', label: '占位提示' }, size: { type: 'enum', label: '尺寸', options: ['small', 'middle', 'large'] }, disabled: { type: 'boolean', label: '禁用' } }, slots: { placeholder: { node: 'select-value' } }, targets: { vue: { component: 'a-select', importName: 'Select', propsMap: { value: 'v-model:value' } } } },
           children: [
             { id: 'value', type: 'text', content: '全部状态', fontSize: 14, fill: '$text' },
             { id: 'arrow', type: 'svg', width: 14, height: 14, fill: '$text-3', content: SVG_DOWN },
@@ -159,20 +178,24 @@ function buildAntd(): Omit<LibraryPresetData, 'boardCount' | 'componentCount'> {
         }),
         comp('textarea', '多行文本 TextArea', {
           type: 'frame', layout: 'vertical', width: 280, height: 76, padding: [6, 11], cornerRadius: 6, fill: '$surface', stroke: '$border', strokeWidth: 1,
+          code: { component: 'Input.TextArea', props: { rows: 3, placeholder: '请输入详细说明…' }, propSchema: { rows: { type: 'number', label: '行数' }, placeholder: { type: 'string', label: '占位提示' } }, slots: { placeholder: { node: 'textarea-placeholder' } }, targets: { vue: { component: 'a-textarea', importName: 'Textarea' } } },
           children: [{ id: 'placeholder', type: 'text', content: '请输入详细说明…', fontSize: 14, fill: '$text-3' }],
         }),
       ]),
       section('toggles', 'Switch / Checkbox / Radio / Segmented', [
         comp('switch-on', '开关开启 Switch On', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', justifyContent: 'end', width: 44, height: 22, padding: 2, cornerRadius: 11, fill: '$brand',
+          code: { component: 'Switch', props: { defaultChecked: true }, propSchema: { defaultChecked: { type: 'boolean', label: '默认开启' }, size: { type: 'enum', label: '尺寸', options: ['default', 'small'] }, disabled: { type: 'boolean', label: '禁用' } }, targets: { vue: { component: 'a-switch', importName: 'Switch', propsMap: { defaultChecked: 'v-model:checked' } } } },
           children: [{ id: 'knob', type: 'ellipse', width: 18, height: 18, fill: '#ffffff' }],
         }),
         comp('switch-off', '开关关闭 Switch Off', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', justifyContent: 'start', width: 44, height: 22, padding: 2, cornerRadius: 11, fill: '$text-3',
+          code: { component: 'Switch', props: { defaultChecked: false }, propSchema: { defaultChecked: { type: 'boolean', label: '默认开启' }, disabled: { type: 'boolean', label: '禁用' } }, targets: { vue: { component: 'a-switch', importName: 'Switch', propsMap: { defaultChecked: 'v-model:checked' } } } },
           children: [{ id: 'knob', type: 'ellipse', width: 18, height: 18, fill: '#ffffff' }],
         }),
         comp('checkbox-on', '复选框选中 Checkbox', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', gap: 8,
+          code: { component: 'Checkbox', props: { defaultChecked: true }, propSchema: { defaultChecked: { type: 'boolean', label: '选中' }, disabled: { type: 'boolean', label: '禁用' } }, slots: { children: { node: 'checkbox-on-label' } }, targets: { vue: { component: 'a-checkbox', importName: 'Checkbox' } } },
           children: [
             { id: 'box', type: 'frame', layout: 'horizontal', alignItems: 'center', justifyContent: 'center', width: 16, height: 16, cornerRadius: 4, fill: '$brand', children: [{ id: 'ck', type: 'svg', width: 12, height: 12, fill: '#ffffff', content: SVG_CHECK }] },
             { id: 'label', type: 'text', content: '已选中选项', fontSize: 14, fill: '$text' },
@@ -180,6 +203,7 @@ function buildAntd(): Omit<LibraryPresetData, 'boardCount' | 'componentCount'> {
         }),
         comp('checkbox-off', '复选框未选 Checkbox', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', gap: 8,
+          code: { component: 'Checkbox', props: { defaultChecked: false }, propSchema: { defaultChecked: { type: 'boolean', label: '选中' }, disabled: { type: 'boolean', label: '禁用' } }, slots: { children: { node: 'checkbox-off-label' } }, targets: { vue: { component: 'a-checkbox', importName: 'Checkbox' } } },
           children: [
             { id: 'box', type: 'frame', width: 16, height: 16, cornerRadius: 4, fill: '$surface', stroke: '$border', strokeWidth: 1 },
             { id: 'label', type: 'text', content: '未选中选项', fontSize: 14, fill: '$text' },
@@ -187,6 +211,7 @@ function buildAntd(): Omit<LibraryPresetData, 'boardCount' | 'componentCount'> {
         }),
         comp('radio-on', '单选框 Radio', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', gap: 8,
+          code: { component: 'Radio', props: { defaultChecked: true }, slots: { children: { node: 'radio-on-label' } }, targets: { vue: { component: 'a-radio', importName: 'Radio' } } },
           children: [
             { id: 'ring', type: 'frame', layout: 'horizontal', alignItems: 'center', justifyContent: 'center', width: 16, height: 16, cornerRadius: 8, fill: '$surface', stroke: '$brand', strokeWidth: 1.5, children: [{ id: 'dot', type: 'ellipse', width: 8, height: 8, fill: '$brand' }] },
             { id: 'label', type: 'text', content: '单选已选中', fontSize: 14, fill: '$text' },
@@ -194,6 +219,7 @@ function buildAntd(): Omit<LibraryPresetData, 'boardCount' | 'componentCount'> {
         }),
         comp('segmented', '分段控制器 Segmented', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', gap: 2, padding: 2, cornerRadius: 6, fill: '$fill',
+          code: { component: 'Segmented', props: { options: ['列表视图', '看板视图', '时间轴'] }, targets: { vue: { component: 'a-segmented', importName: 'Segmented' } } },
           children: [
             { id: 'item1', type: 'frame', layout: 'horizontal', alignItems: 'center', height: 28, padding: [0, 12], cornerRadius: 4, fill: '$surface', effect: { type: 'shadow', offset: { x: 0, y: 1 }, blur: 2, color: '#00000014' }, children: [{ id: 't1', type: 'text', content: '列表视图', fontSize: 13, fontWeight: '500', fill: '$text' }] },
             { id: 'item2', type: 'frame', layout: 'horizontal', alignItems: 'center', height: 28, padding: [0, 12], cornerRadius: 4, children: [{ id: 't2', type: 'text', content: '看板视图', fontSize: 13, fill: '$text-2' }] },
@@ -229,26 +255,32 @@ function buildAntd(): Omit<LibraryPresetData, 'boardCount' | 'componentCount'> {
       section('tags', 'Tag / Badge 状态标签与头像', [
         comp('tag-blue', '蓝色标签 Tag Blue', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', height: 22, padding: [0, 8], cornerRadius: 4, fill: '$brand-bg', stroke: '$brand-border', strokeWidth: 1,
+          code: { component: 'Tag', props: { color: 'blue' }, propSchema: { color: { type: 'enum', label: '颜色', options: ['blue', 'green', 'orange', 'red', 'default'] }, bordered: { type: 'boolean', label: '边框' } }, slots: { children: { node: 'tag-blue-label' } }, targets: { vue: { component: 'a-tag', importName: 'Tag' } } },
           children: [{ id: 'label', type: 'text', content: '进行中', fontSize: 12, fill: '$brand' }],
         }),
         comp('tag-green', '成功标签 Tag Green', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', height: 22, padding: [0, 8], cornerRadius: 4, fill: '$success-bg', stroke: '$success-border', strokeWidth: 1,
+          code: { component: 'Tag', props: { color: 'green' }, slots: { children: { node: 'tag-green-label' } }, targets: { vue: { component: 'a-tag', importName: 'Tag' } } },
           children: [{ id: 'label', type: 'text', content: '已通过', fontSize: 12, fill: '$success' }],
         }),
         comp('tag-orange', '警告标签 Tag Orange', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', height: 22, padding: [0, 8], cornerRadius: 4, fill: '$warning-bg', stroke: '$warning-border', strokeWidth: 1,
+          code: { component: 'Tag', props: { color: 'orange' }, slots: { children: { node: 'tag-orange-label' } }, targets: { vue: { component: 'a-tag', importName: 'Tag' } } },
           children: [{ id: 'label', type: 'text', content: '待审批', fontSize: 12, fill: '$warning' }],
         }),
         comp('tag-red', '错误标签 Tag Red', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', height: 22, padding: [0, 8], cornerRadius: 4, fill: '$error-bg', stroke: '$error-border', strokeWidth: 1,
+          code: { component: 'Tag', props: { color: 'red' }, slots: { children: { node: 'tag-red-label' } }, targets: { vue: { component: 'a-tag', importName: 'Tag' } } },
           children: [{ id: 'label', type: 'text', content: '已驳回', fontSize: 12, fill: '$error' }],
         }),
         comp('tag-default', '中性标签 Tag Default', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', height: 22, padding: [0, 8], cornerRadius: 4, fill: '$fill', stroke: '$border', strokeWidth: 1,
+          code: { component: 'Tag', props: {}, slots: { children: { node: 'tag-default-label' } }, targets: { vue: { component: 'a-tag', importName: 'Tag' } } },
           children: [{ id: 'label', type: 'text', content: '草稿', fontSize: 12, fill: '$text-2' }],
         }),
         comp('badge-status', '状态点 Badge', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', gap: 6,
+          code: { component: 'Badge', props: { status: 'success', text: '运行中' }, propSchema: { status: { type: 'enum', label: '状态', options: ['success', 'processing', 'warning', 'error', 'default'] }, text: { type: 'string', label: '文案' } }, slots: { text: { node: 'badge-status-label' } }, targets: { vue: { component: 'a-badge', importName: 'Badge' } } },
           children: [
             { id: 'dot', type: 'ellipse', width: 6, height: 6, fill: '$success' },
             { id: 'label', type: 'text', content: '运行中', fontSize: 13, fill: '$text' },
@@ -256,6 +288,7 @@ function buildAntd(): Omit<LibraryPresetData, 'boardCount' | 'componentCount'> {
         }),
         comp('avatar', '头像 Avatar', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', justifyContent: 'center', width: 32, height: 32, cornerRadius: 16, fill: '$brand-bg',
+          code: { component: 'Avatar', props: { size: 32 }, slots: { children: { node: 'avatar-initial' } }, targets: { vue: { component: 'a-avatar', importName: 'Avatar' } } },
           children: [{ id: 'initial', type: 'text', content: 'A', fontSize: 14, fontWeight: '600', fill: '$brand' }],
         }),
       ], 14),
@@ -291,6 +324,7 @@ function buildAntd(): Omit<LibraryPresetData, 'boardCount' | 'componentCount'> {
       section('cards', 'Card / Statistic 卡片', [
         comp('card', '标准卡片 Card', {
           type: 'frame', layout: 'vertical', width: 360, cornerRadius: 8, fill: '$surface', stroke: '$split', strokeWidth: 1,
+          code: { component: 'Card', props: { title: '卡片标题' }, propSchema: { title: { type: 'string', label: '标题' }, size: { type: 'enum', label: '尺寸', options: ['default', 'small'] }, bordered: { type: 'boolean', label: '边框' } }, slots: { title: { node: 'card-title' }, children: { node: 'card-content' } }, targets: { vue: { component: 'a-card', importName: 'Card' } } },
           children: [
             {
               id: 'head', type: 'frame', layout: 'horizontal', alignItems: 'center', justifyContent: 'space_between', width: 'fill_container', padding: [14, 20], stroke: '$split', strokeWidth: { bottom: 1 },
@@ -309,6 +343,7 @@ function buildAntd(): Omit<LibraryPresetData, 'boardCount' | 'componentCount'> {
         }),
         comp('stat-card', '指标卡 Statistic', {
           type: 'frame', layout: 'vertical', gap: 8, width: 220, padding: [18, 20], cornerRadius: 8, fill: '$surface', stroke: '$split', strokeWidth: 1,
+          code: { component: 'Statistic', props: { title: '本月已验收金额', value: '¥ 1,284,500' }, propSchema: { title: { type: 'string', label: '标题' }, value: { type: 'string', label: '数值' } }, slots: { title: { node: 'stat-card-label' }, value: { node: 'stat-card-value' } }, targets: { vue: { component: 'a-statistic', importName: 'Statistic' } } },
           children: [
             { id: 'label', type: 'text', content: '本月已验收金额', fontSize: 13, fill: '$text-2' },
             { id: 'value', type: 'text', content: '¥ 1,284,500', fontSize: 26, fontWeight: '600', fill: '$text' },
@@ -361,6 +396,7 @@ function buildAntd(): Omit<LibraryPresetData, 'boardCount' | 'componentCount'> {
       section('alerts', 'Alert 警告提示', [
         comp('alert-info', '信息提示 Alert Info', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', gap: 10, width: 310, padding: [10, 14], cornerRadius: 8, fill: '$brand-bg', stroke: '$brand-border', strokeWidth: 1,
+          code: { component: 'Alert', props: { type: 'info', showIcon: true }, propSchema: { type: { type: 'enum', label: '类型', options: ['info', 'success', 'warning', 'error'] }, showIcon: { type: 'boolean', label: '显示图标' }, message: { type: 'string', label: '提示文案' } }, slots: { message: { node: 'alert-info-msg' } }, targets: { vue: { component: 'a-alert', importName: 'Alert' } } },
           children: [
             { id: 'ic', type: 'svg', width: 16, height: 16, fill: '$brand', content: SVG_INFO },
             { id: 'msg', type: 'text', content: '提示：修改将在保存后立即生效。', fontSize: 13, fill: '$text' },
@@ -368,6 +404,7 @@ function buildAntd(): Omit<LibraryPresetData, 'boardCount' | 'componentCount'> {
         }),
         comp('alert-success', '成功提示 Alert Success', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', gap: 10, width: 310, padding: [10, 14], cornerRadius: 8, fill: '$success-bg', stroke: '$success-border', strokeWidth: 1,
+          code: { component: 'Alert', props: { type: 'success', showIcon: true }, slots: { message: { node: 'alert-success-msg' } }, targets: { vue: { component: 'a-alert', importName: 'Alert' } } },
           children: [
             { id: 'ic', type: 'svg', width: 16, height: 16, fill: '$success', content: SVG_CHECK },
             { id: 'msg', type: 'text', content: '提交成功，已进入审批流程。', fontSize: 13, fill: '$text' },
@@ -375,6 +412,7 @@ function buildAntd(): Omit<LibraryPresetData, 'boardCount' | 'componentCount'> {
         }),
         comp('alert-warning', '警告提示 Alert Warning', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', gap: 10, width: 310, padding: [10, 14], cornerRadius: 8, fill: '$warning-bg', stroke: '$warning-border', strokeWidth: 1,
+          code: { component: 'Alert', props: { type: 'warning', showIcon: true }, slots: { message: { node: 'alert-warning-msg' } }, targets: { vue: { component: 'a-alert', importName: 'Alert' } } },
           children: [
             { id: 'ic', type: 'svg', width: 16, height: 16, fill: '$warning', content: SVG_INFO },
             { id: 'msg', type: 'text', content: '注意：当前存在未保存的草稿变更。', fontSize: 13, fill: '$text' },
@@ -382,6 +420,7 @@ function buildAntd(): Omit<LibraryPresetData, 'boardCount' | 'componentCount'> {
         }),
         comp('alert-error', '错误提示 Alert Error', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', gap: 10, width: 310, padding: [10, 14], cornerRadius: 8, fill: '$error-bg', stroke: '$error-border', strokeWidth: 1,
+          code: { component: 'Alert', props: { type: 'error', showIcon: true }, slots: { message: { node: 'alert-error-msg' } }, targets: { vue: { component: 'a-alert', importName: 'Alert' } } },
           children: [
             { id: 'ic', type: 'svg', width: 16, height: 16, fill: '$error', content: SVG_CLOSE },
             { id: 'msg', type: 'text', content: '校验失败：请检查必填字段。', fontSize: 13, fill: '$text' },
@@ -392,6 +431,7 @@ function buildAntd(): Omit<LibraryPresetData, 'boardCount' | 'componentCount'> {
         comp('modal', '对话框 Modal', {
           type: 'frame', layout: 'vertical', width: 480, cornerRadius: 10, fill: '$surface', stroke: '$split', strokeWidth: 1,
           effect: { type: 'shadow', offset: { x: 0, y: 12 }, blur: 32, color: '#0000001f' },
+          code: { component: 'Modal', props: { open: true, title: '确认提交审批' }, slots: { title: { node: 'modal-title' }, children: { node: 'modal-desc' } }, targets: { vue: { component: 'a-modal', importName: 'Modal' } } },
           children: [
             {
               id: 'head', type: 'frame', layout: 'horizontal', alignItems: 'center', justifyContent: 'space_between', width: 'fill_container', padding: [16, 24],
@@ -415,6 +455,7 @@ function buildAntd(): Omit<LibraryPresetData, 'boardCount' | 'componentCount'> {
         }),
         comp('empty', '空状态 Empty', {
           type: 'frame', layout: 'vertical', alignItems: 'center', justifyContent: 'center', gap: 10, width: 320, height: 196, cornerRadius: 8, fill: '$canvas', stroke: '$split', strokeWidth: 1,
+          code: { component: 'Empty', props: { description: '暂无数据' }, slots: { description: { node: 'empty-title' } }, targets: { vue: { component: 'a-empty', importName: 'Empty' } } },
           children: [
             { id: 'circle', type: 'frame', layout: 'horizontal', alignItems: 'center', justifyContent: 'center', width: 44, height: 44, cornerRadius: 22, fill: '$fill', children: [{ id: 'ic', type: 'svg', width: 20, height: 20, fill: '$text-3', content: SVG_INFO }] },
             { id: 'title', type: 'text', content: '暂无数据', fontSize: 14, fontWeight: '500', fill: '$text-2' },
@@ -432,6 +473,13 @@ function buildAntd(): Omit<LibraryPresetData, 'boardCount' | 'componentCount'> {
     category: '企业中后台',
     swatches: ['#1677ff', '#52c41a', '#faad14', '#ff4d4f', '#141414'],
     themes: ['light', 'dark'],
+    codeConfig: {
+      defaultTarget: 'react',
+      targets: {
+        react: { package: 'antd', framework: 'react', docsUrl: 'https://ant.design/components' },
+        vue: { package: 'ant-design-vue', framework: 'vue', docsUrl: 'https://antdv.com/components' },
+      },
+    },
     design: {
       themes: { mode: ['light', 'dark'] },
       vars,
@@ -473,22 +521,27 @@ function buildShadcn(): Omit<LibraryPresetData, 'boardCount' | 'componentCount'>
       section('s-btns', 'Button 变体', [
         comp('btn-primary', 'Primary Button', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', justifyContent: 'center', height: 36, padding: [0, 16], cornerRadius: 6, fill: '$brand',
+          code: { component: 'Button', props: { variant: 'default' }, propSchema: { variant: { type: 'enum', label: '变体', options: ['default', 'secondary', 'outline', 'ghost', 'destructive'] }, size: { type: 'enum', label: '尺寸', options: ['sm', 'default', 'lg'] }, disabled: { type: 'boolean', label: '禁用' } }, slots: { children: { node: 'btn-primary-label' } } },
           children: [{ id: 'label', type: 'text', content: 'Continue', fontSize: 14, fontWeight: '500', fill: '$brand-fg' }],
         }),
         comp('btn-secondary', 'Secondary Button', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', justifyContent: 'center', height: 36, padding: [0, 16], cornerRadius: 6, fill: '$secondary',
+          code: { component: 'Button', props: { variant: 'secondary' }, slots: { children: { node: 'btn-secondary-label' } } },
           children: [{ id: 'label', type: 'text', content: 'Secondary', fontSize: 14, fontWeight: '500', fill: '$text' }],
         }),
         comp('btn-outline', 'Outline Button', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', justifyContent: 'center', height: 36, padding: [0, 16], cornerRadius: 6, fill: '$surface', stroke: '$border', strokeWidth: 1,
+          code: { component: 'Button', props: { variant: 'outline' }, slots: { children: { node: 'btn-outline-label' } } },
           children: [{ id: 'label', type: 'text', content: 'Outline', fontSize: 14, fontWeight: '500', fill: '$text' }],
         }),
         comp('btn-ghost', 'Ghost Button', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', justifyContent: 'center', height: 36, padding: [0, 14], cornerRadius: 6,
+          code: { component: 'Button', props: { variant: 'ghost' }, slots: { children: { node: 'btn-ghost-label' } } },
           children: [{ id: 'label', type: 'text', content: 'Ghost', fontSize: 14, fontWeight: '500', fill: '$text' }],
         }),
         comp('btn-destructive', 'Destructive Button', {
           type: 'frame', layout: 'horizontal', alignItems: 'center', justifyContent: 'center', height: 36, padding: [0, 16], cornerRadius: 6, fill: '$destructive',
+          code: { component: 'Button', props: { variant: 'destructive' }, slots: { children: { node: 'btn-destructive-label' } } },
           children: [{ id: 'label', type: 'text', content: 'Delete', fontSize: 14, fontWeight: '500', fill: '#ffffff' }],
         }),
       ]),
@@ -620,6 +673,13 @@ function buildShadcn(): Omit<LibraryPresetData, 'boardCount' | 'componentCount'>
     category: '现代 SaaS / AI',
     swatches: ['#18181b', '#71717a', '#f4f4f5', '#ef4444', '#ffffff'],
     themes: ['light', 'dark'],
+    codeConfig: {
+      defaultTarget: 'react',
+      targets: {
+        react: { package: '@/components/ui', framework: 'react', docsUrl: 'https://ui.shadcn.com/docs/components' },
+        vue: { package: '@/components/ui', framework: 'vue', docsUrl: 'https://www.shadcn-vue.com/docs/components' },
+      },
+    },
     design: {
       themes: { mode: ['light', 'dark'] },
       vars,
@@ -630,7 +690,167 @@ function buildShadcn(): Omit<LibraryPresetData, 'boardCount' | 'componentCount'>
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// 3. Apple HIG（macOS / iOS 原生设计规范）
+// 3. Element Plus（Vue 3 主流企业级组件库）
+// ═══════════════════════════════════════════════════════════════════════════════
+function buildElementPlus(): Omit<LibraryPresetData, 'boardCount' | 'componentCount'> {
+  const vars: Design['vars'] = {
+    brand: tv('#409eff', '#409eff'),
+    'brand-bg': tv('#ecf5ff', '#18222c'),
+    'brand-border': tv('#a0cfff', '#2a598a'),
+    success: tv('#67c23a', '#67c23a'),
+    'success-bg': tv('#f0f9eb', '#1c2518'),
+    'success-border': tv('#b3e19d', '#3e6b27'),
+    warning: tv('#e6a23c', '#e6a23c'),
+    'warning-bg': tv('#fdf6ec', '#292218'),
+    'warning-border': tv('#f3d19e', '#7d5b28'),
+    danger: tv('#f56c6c', '#f56c6c'),
+    'danger-bg': tv('#fef0f0', '#2b1d1d'),
+    'danger-border': tv('#fab6b6', '#854040'),
+    canvas: tv('#f5f7fa', '#0a0a0a'),
+    surface: tv('#ffffff', '#141414'),
+    fill: tv('#f0f2f5', '#262727'),
+    text: tv('#303133', '#e5eaf3'),
+    'text-2': tv('#606266', '#cfd3dc'),
+    'text-3': tv('#909399', '#a3a6ad'),
+    border: tv('#dcdfe6', '#4c4d4f'),
+    split: tv('#ebeef5', '#363637'),
+  };
+
+  const EL_BTN_SCHEMA: ComponentCodeSpec['propSchema'] = {
+    type: { type: 'enum', label: '类型', options: ['primary', 'success', 'warning', 'danger', 'default'] },
+    plain: { type: 'boolean', label: '朴素按钮' },
+    round: { type: 'boolean', label: '圆角' },
+    size: { type: 'enum', label: '尺寸', options: ['small', 'default', 'large'] },
+    disabled: { type: 'boolean', label: '禁用' },
+  };
+
+  const controlsBoard: Node = {
+    id: 'ep-controls',
+    type: 'frame',
+    name: '01 基础与表单组件',
+    width: 1440,
+    height: 980,
+    layout: 'vertical',
+    gap: 28,
+    padding: 48,
+    fill: '$surface',
+    children: [
+      boardHeader('ep', 'ELEMENT PLUS · VUE 3', 'Button、Input、Tag、Alert 与 Card', 'Vue 3 生态主流企业级设计体系，自带 element-plus 代码契约与明暗双主题变量。'),
+      section('ep-btns', 'ElButton 按钮', [
+        comp('btn-primary', 'Primary 按钮', {
+          type: 'frame', layout: 'horizontal', alignItems: 'center', justifyContent: 'center', height: 32, padding: [0, 15], cornerRadius: 4, fill: '$brand',
+          code: { component: 'ElButton', props: { type: 'primary' }, propSchema: EL_BTN_SCHEMA, slots: { children: { node: 'btn-primary-label' } }, targets: { vue: { component: 'el-button', importName: 'ElButton' } } },
+          children: [{ id: 'label', type: 'text', content: '主要按钮', fontSize: 14, fontWeight: '500', fill: '#ffffff' }],
+        }),
+        comp('btn-default', 'Default 按钮', {
+          type: 'frame', layout: 'horizontal', alignItems: 'center', justifyContent: 'center', height: 32, padding: [0, 15], cornerRadius: 4, fill: '$surface', stroke: '$border', strokeWidth: 1,
+          code: { component: 'ElButton', props: {}, propSchema: EL_BTN_SCHEMA, slots: { children: { node: 'btn-default-label' } }, targets: { vue: { component: 'el-button', importName: 'ElButton' } } },
+          children: [{ id: 'label', type: 'text', content: '默认按钮', fontSize: 14, fill: '$text-2' }],
+        }),
+        comp('btn-success', 'Success 按钮', {
+          type: 'frame', layout: 'horizontal', alignItems: 'center', justifyContent: 'center', height: 32, padding: [0, 15], cornerRadius: 4, fill: '$success',
+          code: { component: 'ElButton', props: { type: 'success' }, propSchema: EL_BTN_SCHEMA, slots: { children: { node: 'btn-success-label' } }, targets: { vue: { component: 'el-button', importName: 'ElButton' } } },
+          children: [{ id: 'label', type: 'text', content: '成功按钮', fontSize: 14, fontWeight: '500', fill: '#ffffff' }],
+        }),
+        comp('btn-plain', 'Plain 朴素按钮', {
+          type: 'frame', layout: 'horizontal', alignItems: 'center', justifyContent: 'center', height: 32, padding: [0, 15], cornerRadius: 4, fill: '$brand-bg', stroke: '$brand-border', strokeWidth: 1,
+          code: { component: 'ElButton', props: { type: 'primary', plain: true }, propSchema: EL_BTN_SCHEMA, slots: { children: { node: 'btn-plain-label' } }, targets: { vue: { component: 'el-button', importName: 'ElButton' } } },
+          children: [{ id: 'label', type: 'text', content: '朴素按钮', fontSize: 14, fontWeight: '500', fill: '$brand' }],
+        }),
+        comp('btn-danger', 'Danger 按钮', {
+          type: 'frame', layout: 'horizontal', alignItems: 'center', justifyContent: 'center', height: 32, padding: [0, 15], cornerRadius: 4, fill: '$danger',
+          code: { component: 'ElButton', props: { type: 'danger' }, propSchema: EL_BTN_SCHEMA, slots: { children: { node: 'btn-danger-label' } }, targets: { vue: { component: 'el-button', importName: 'ElButton' } } },
+          children: [{ id: 'label', type: 'text', content: '危险按钮', fontSize: 14, fontWeight: '500', fill: '#ffffff' }],
+        }),
+      ]),
+      section('ep-inputs', 'ElInput / ElSelect / ElSwitch', [
+        comp('input', 'ElInput 输入框', {
+          type: 'frame', layout: 'horizontal', alignItems: 'center', width: 240, height: 32, padding: [0, 11], cornerRadius: 4, fill: '$surface', stroke: '$border', strokeWidth: 1,
+          code: { component: 'ElInput', props: { placeholder: '请输入内容' }, propSchema: { placeholder: { type: 'string', label: '占位提示' }, clearable: { type: 'boolean', label: '可清空' }, disabled: { type: 'boolean', label: '禁用' } }, slots: { placeholder: { node: 'input-placeholder' } }, targets: { vue: { component: 'el-input', importName: 'ElInput' } } },
+          children: [{ id: 'placeholder', type: 'text', content: '请输入内容', fontSize: 14, fill: '$text-3' }],
+        }),
+        comp('select', 'ElSelect 下拉框', {
+          type: 'frame', layout: 'horizontal', alignItems: 'center', justifyContent: 'space_between', width: 220, height: 32, padding: [0, 11], cornerRadius: 4, fill: '$surface', stroke: '$border', strokeWidth: 1,
+          code: { component: 'ElSelect', props: { placeholder: '请选择状态' }, slots: { placeholder: { node: 'select-value' } }, targets: { vue: { component: 'el-select', importName: 'ElSelect' } } },
+          children: [
+            { id: 'value', type: 'text', content: '请选择状态', fontSize: 14, fill: '$text-3' },
+            { id: 'arrow', type: 'svg', width: 14, height: 14, fill: '$text-3', content: SVG_DOWN },
+          ],
+        }),
+        comp('switch-on', 'ElSwitch 开关', {
+          type: 'frame', layout: 'horizontal', alignItems: 'center', justifyContent: 'end', width: 40, height: 20, padding: 2, cornerRadius: 10, fill: '$brand',
+          code: { component: 'ElSwitch', props: { modelValue: true }, targets: { vue: { component: 'el-switch', importName: 'ElSwitch' } } },
+          children: [{ id: 'knob', type: 'ellipse', width: 16, height: 16, fill: '#ffffff' }],
+        }),
+      ], 20),
+      section('ep-tags', 'ElTag 标签', [
+        comp('tag-primary', 'Tag Primary', {
+          type: 'frame', layout: 'horizontal', alignItems: 'center', height: 24, padding: [0, 9], cornerRadius: 4, fill: '$brand-bg', stroke: '$brand-border', strokeWidth: 1,
+          code: { component: 'ElTag', props: { type: 'primary' }, slots: { children: { node: 'tag-primary-label' } }, targets: { vue: { component: 'el-tag', importName: 'ElTag' } } },
+          children: [{ id: 'label', type: 'text', content: '标签一', fontSize: 12, fill: '$brand' }],
+        }),
+        comp('tag-success', 'Tag Success', {
+          type: 'frame', layout: 'horizontal', alignItems: 'center', height: 24, padding: [0, 9], cornerRadius: 4, fill: '$success-bg', stroke: '$success-border', strokeWidth: 1,
+          code: { component: 'ElTag', props: { type: 'success' }, slots: { children: { node: 'tag-success-label' } }, targets: { vue: { component: 'el-tag', importName: 'ElTag' } } },
+          children: [{ id: 'label', type: 'text', content: '已通过', fontSize: 12, fill: '$success' }],
+        }),
+        comp('tag-warning', 'Tag Warning', {
+          type: 'frame', layout: 'horizontal', alignItems: 'center', height: 24, padding: [0, 9], cornerRadius: 4, fill: '$warning-bg', stroke: '$warning-border', strokeWidth: 1,
+          code: { component: 'ElTag', props: { type: 'warning' }, slots: { children: { node: 'tag-warning-label' } }, targets: { vue: { component: 'el-tag', importName: 'ElTag' } } },
+          children: [{ id: 'label', type: 'text', content: '待确认', fontSize: 12, fill: '$warning' }],
+        }),
+        comp('tag-danger', 'Tag Danger', {
+          type: 'frame', layout: 'horizontal', alignItems: 'center', height: 24, padding: [0, 9], cornerRadius: 4, fill: '$danger-bg', stroke: '$danger-border', strokeWidth: 1,
+          code: { component: 'ElTag', props: { type: 'danger' }, slots: { children: { node: 'tag-danger-label' } }, targets: { vue: { component: 'el-tag', importName: 'ElTag' } } },
+          children: [{ id: 'label', type: 'text', content: '异常', fontSize: 12, fill: '$danger' }],
+        }),
+      ], 14),
+      section('ep-cards', 'ElCard / ElAlert 展示与反馈', [
+        comp('card', 'ElCard 卡片', {
+          type: 'frame', layout: 'vertical', width: 380, cornerRadius: 4, fill: '$surface', stroke: '$split', strokeWidth: 1,
+          effect: { type: 'shadow', offset: { x: 0, y: 2 }, blur: 12, color: '#00000014' },
+          code: { component: 'ElCard', props: { shadow: 'hover' }, slots: { header: { node: 'card-title' }, children: { node: 'card-body' } }, targets: { vue: { component: 'el-card', importName: 'ElCard' } } },
+          children: [
+            { id: 'head', type: 'frame', layout: 'horizontal', alignItems: 'center', justifyContent: 'space_between', width: 'fill_container', padding: [14, 20], stroke: '$split', strokeWidth: { bottom: 1 }, children: [{ id: 'title', type: 'text', content: '卡片名称', fontSize: 15, fontWeight: '600', fill: '$text' }, { id: 'act', type: 'text', content: '操作按钮', fontSize: 13, fill: '$brand' }] },
+            { id: 'wrap', type: 'frame', layout: 'vertical', width: 'fill_container', padding: [18, 20], children: [{ id: 'body', type: 'text', content: 'Element Plus 标准卡片内容区域，支持头部操作与柔和投影。', fontSize: 14, lineHeight: 1.6, fill: '$text-2', textGrowth: 'fixed-width', width: 'fill_container' }] },
+          ],
+        }),
+        comp('alert-info', 'ElAlert 提示条', {
+          type: 'frame', layout: 'horizontal', alignItems: 'center', gap: 10, width: 360, padding: [10, 16], cornerRadius: 4, fill: '$brand-bg',
+          code: { component: 'ElAlert', props: { type: 'info', showIcon: true }, slots: { title: { node: 'alert-info-msg' } }, targets: { vue: { component: 'el-alert', importName: 'ElAlert' } } },
+          children: [
+            { id: 'ic', type: 'svg', width: 16, height: 16, fill: '$brand', content: SVG_INFO },
+            { id: 'msg', type: 'text', content: '消息提示的文案内容', fontSize: 13, fill: '$brand' },
+          ],
+        }),
+      ], 24),
+    ],
+  };
+
+  return {
+    id: 'element-plus',
+    name: 'Element Plus',
+    tagline: 'Vue 3 生态主流企业级组件库：ElButton、ElInput、ElTag、ElCard、ElAlert 与双主题',
+    category: 'Vue 3 中后台',
+    swatches: ['#409eff', '#67c23a', '#e6a23c', '#f56c6c', '#303133'],
+    themes: ['light', 'dark'],
+    codeConfig: {
+      defaultTarget: 'vue',
+      targets: {
+        vue: { package: 'element-plus', framework: 'vue', docsUrl: 'https://element-plus.org/zh-CN/component/overview.html' },
+      },
+    },
+    design: {
+      themes: { mode: ['light', 'dark'] },
+      vars,
+      pages: [{ name: '00 Element Plus', boards: ['ep-controls'] }],
+    },
+    boards: { 'ep-controls': controlsBoard },
+  };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 4. Apple HIG（macOS / iOS 原生设计规范）
 // ═══════════════════════════════════════════════════════════════════════════════
 function buildApple(): Omit<LibraryPresetData, 'boardCount' | 'componentCount'> {
   const vars: Design['vars'] = {
@@ -737,6 +957,13 @@ function buildApple(): Omit<LibraryPresetData, 'boardCount' | 'componentCount'> 
     category: '桌面 / 移动端',
     swatches: ['#007aff', '#34c759', '#ff3b30', '#f2f2f7', '#1c1c1e'],
     themes: ['light', 'dark'],
+    codeConfig: {
+      defaultTarget: 'react',
+      targets: {
+        react: { package: '@/components/apple-ui', framework: 'react' },
+        vue: { package: '@/components/apple-ui-vue', framework: 'vue' },
+      },
+    },
     design: {
       themes: { mode: ['light', 'dark'] },
       vars,
@@ -751,6 +978,7 @@ const countReusable = (n: Node): number => (n.reusable ? 1 : 0) + (n.children ??
 const BUILDERS: Record<string, () => Omit<LibraryPresetData, 'boardCount' | 'componentCount'>> = {
   antd: buildAntd,
   shadcn: buildShadcn,
+  'element-plus': buildElementPlus,
   apple: buildApple,
 };
 

@@ -190,9 +190,12 @@ dboard group assign <项目> <组id|none>         # 分配项目到 Team 或移�
 dboard group bind-lib <组id> <库项目id>        # 为 Team 绑定组件库（可绑定多个）
 dboard group unbind-lib <组id> <库项目id>      # 解除组件库绑定
 dboard group set-libs <组id> <库1,库2|none>    # 按优先级顺序一次性配置多个组件库
-dboard new-library <id> <名称> [--preset antd|shadcn|apple]   # 新建独立组件库（支持官方预设派生）
-dboard presets                                 # 列出内置官方组件库预设（Ant Design 5 / shadcn/ui / Apple HIG）
-dboard add-preset <预设id> [--id 新id]         # 一键添加内置组件库到工作区
+  dboard new-library <id> <名称> [--preset antd|shadcn|element-plus|apple]   # 新建独立组件库（支持官方预设派生）
+  dboard presets                                 # 列出内置官方组件库预设（Ant Design 5 / shadcn/ui / Element Plus / Apple HIG）
+  dboard add-preset <预设id> [--id 新id]         # 一键添加内置组件库到工作区
+  dboard lib-config <库id> [--react-pkg 包] [--vue-pkg 包]   # 配置组件库多框架 Code Targets（React / Vue）
+  dboard lib-runtime <库id> <bundle.js> [bundle.css]         # 上传真实组件库 ESM Runtime Bundle 启用画布 L1 渲染
+  dboard code <项目> [画板或节点id] [--target react|vue]      # 按组件契约输出真实 React / Vue 业务代码
 dboard library <项目> <on|off>                 # 将已有项目转入/移出组件库
 
 # ── 资源管理与单项目导入导出 ──────────────────────────────────

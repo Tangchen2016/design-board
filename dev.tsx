@@ -1,15 +1,16 @@
 // Dev Mode 检查面板（仿 Figma Dev Mode）：只读交付视图
 // 提供盒模型、CSS / Tailwind / JSON 代码生成、Design Tokens 速览、文案/SVG/图片一键提取与 Agent 节点引用
 import { useEffect, useState } from 'react';
+import { generateComponentCode } from './code-connect';
 import { Icon } from './icons';
 import { type PenNode, resolveColor } from './pen-runtime';
-import { nodeOf, parentOfNode, project, refMeta, theme, vars } from './project';
+import { codeSpecOf, nodeOf, parentOfNode, project, refMeta, theme, vars } from './project';
 
 type Fill = string | { type: string; [k: string]: unknown };
 type Shadow = { type: string; offset?: { x: number; y: number }; blur?: number; spread?: number; color?: string; inner?: boolean };
 type TokenEntry = { role: string; token?: string; value: string };
 
-const TYPE: Record<string, string> = { ref: '实例', frame: '容器', text: '文字', rectangle: '矩形', ellipse: '椭圆', path: '路径', svg: '图标' };
+const TYPE: Record<string, string> = { code: '代码组件', ref: '实例', frame: '容器', text: '文字', rectangle: '矩形', ellipse: '椭圆', path: '路径', svg: '图标' };
 const ALIGN: Record<string, string> = { start: 'flex-start', center: 'center', end: 'flex-end', space_between: 'space-between', space_around: 'space-around', stretch: 'stretch' };
 const TW_ALIGN: Record<string, string> = { start: 'items-start', center: 'items-center', end: 'items-end', stretch: 'items-stretch' };
 const TW_JUSTIFY: Record<string, string> = { start: 'justify-start', center: 'justify-center', end: 'justify-end', space_between: 'justify-between', space_around: 'justify-around' };
@@ -388,25 +389,49 @@ export function DevEmpty() {
 
 /** Dev Mode 选中元素面板 */
 export function DevInspect({ board, id, box, onGoto }: { board: string; id: string; box: { w: number; h: number }; onGoto: (id: string) => void }) {
-  const [lang, setLang] = useState<'css' | 'tailwind' | 'json'>(() => (localStorage.getItem('design-board.devLang') as 'css' | 'tailwind' | 'json') || 'css');
+  const [lang, setLang] = useState<'component' | 'css' | 'tailwind' | 'json'>(
+    () => (localStorage.getItem('design-board.devLang') as 'component' | 'css' | 'tailwind' | 'json') || 'component',
+  );
+  const [target, setTarget] = useState<string>(() => localStorage.getItem('design-board.devTarget') || 'react');
   const [useVars, setUseVars] = useState(true);
   const { key, copy } = useCopy();
 
   const n: PenNode | null = nodeOf(board, id);
+  // 切到 code 节点时默认优先展示组件代码，避免停在空的 CSS Tab
+  useEffect(() => {
+    if (n?.type === 'code') setLang('component');
+  }, [id, n?.type]);
   if (!n) return <DevEmpty />;
 
   const parent = parentOfNode(board, id);
   const parentDir = parent?.type === 'frame' ? String(parent.layout ?? 'horizontal') : 'none';
   const isBoard = n.id === board;
   const meta = n.ref ? refMeta(String(n.ref)) : null;
+  const { spec, codeConfig } = codeSpecOf(n);
+  const targetKeys = Object.keys(codeConfig?.targets ?? {});
+  const activeTarget = targetKeys.includes(target) ? target : (codeConfig?.defaultTarget ?? targetKeys[0] ?? 'react');
+  const compCode = generateComponentCode({ node: n, spec, codeConfig, target: activeTarget });
+  const effectiveLang = lang === 'component' && !compCode ? 'css' : lang;
+
   const colors = extractColors(n);
   const img = extractImage(n);
   const svg = extractSvg(n);
-  const code = lang === 'css' ? toCss(n, parentDir, useVars) : lang === 'tailwind' ? toTailwind(n, parentDir) : JSON.stringify(n, null, 2);
+  const code =
+    effectiveLang === 'component' && compCode
+      ? compCode.fullCode
+      : effectiveLang === 'css'
+        ? toCss(n, parentDir, useVars)
+        : effectiveLang === 'tailwind'
+          ? toTailwind(n, parentDir)
+          : JSON.stringify(n, null, 2);
 
-  const pickLang = (next: 'css' | 'tailwind' | 'json') => {
+  const pickLang = (next: 'component' | 'css' | 'tailwind' | 'json') => {
     setLang(next);
     localStorage.setItem('design-board.devLang', next);
+  };
+  const pickTarget = (next: string) => {
+    setTarget(next);
+    localStorage.setItem('design-board.devTarget', next);
   };
 
   return (
@@ -472,12 +497,12 @@ export function DevInspect({ board, id, box, onGoto }: { board: string; id: stri
         <BoxModel n={n} box={box} />
       </div>
 
-      {/* 样式代码 */}
+      {/* 样式 / 组件代码 */}
       <div className="cv-block">
         <div className="cv-prop-h">
-          <span className="faint">样式代码</span>
+          <span className="faint">{effectiveLang === 'component' ? '组件代码' : '样式代码'}</span>
           <div className="row" style={{ gap: 6 }}>
-            {lang === 'css' && (
+            {effectiveLang === 'css' && (
               <button type="button" className={`cv-dev-copy ${useVars ? 'on' : ''}`} onClick={() => setUseVars((v) => !v)} title="切换 CSS 变量 / 解析色值">
                 {useVars ? 'var()' : 'Hex'}
               </button>
@@ -488,12 +513,36 @@ export function DevInspect({ board, id, box, onGoto }: { board: string; id: stri
           </div>
         </div>
         <div className="cv-seg">
+          {compCode && (
+            <button type="button" className={effectiveLang === 'component' ? 'on' : ''} onClick={() => pickLang('component')}>
+              组件
+            </button>
+          )}
           {([['css', 'CSS'], ['tailwind', 'Tailwind'], ['json', 'JSON']] as const).map(([k, l]) => (
-            <button type="button" key={k} className={lang === k ? 'on' : ''} onClick={() => pickLang(k)}>
+            <button type="button" key={k} className={effectiveLang === k ? 'on' : ''} onClick={() => pickLang(k)}>
               {l}
             </button>
           ))}
         </div>
+        {effectiveLang === 'component' && compCode && (
+          <div className="col" style={{ gap: 6, marginBottom: 6 }}>
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+              <span className="cv-dev-badge mono">{compCode.packageName}</span>
+              {targetKeys.length > 1 && (
+                <div className="cv-seg" style={{ marginBottom: 0, marginLeft: 'auto' }}>
+                  {targetKeys.map((tk) => (
+                    <button type="button" key={tk} className={activeTarget === tk ? 'on' : ''} style={{ padding: '0 8px', height: 20, fontSize: 11 }} onClick={() => pickTarget(tk)}>
+                      {tk === 'react' ? 'React' : tk === 'vue' ? 'Vue' : tk}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            {compCode.overridesCount > 0 && (
+              <div className="cv-dev-warn">L2 覆写了 {compCode.overridesCount} 项默认样式（已内联到 style）</div>
+            )}
+          </div>
+        )}
         <pre className="cv-dev-code"><code>{code}</code></pre>
       </div>
 

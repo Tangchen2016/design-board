@@ -40,8 +40,10 @@ dboard export-project <项目> [out.dboard] # 导出单项目 .dboard 文件
 dboard import-project <file.dboard>      # 导入单项目 .dboard 文件
 dboard groups                            # 列出 Team 及各自绑定的多个组件库
 dboard group create|delete|assign|bind-lib|unbind-lib|set-libs ...  # 管理 Team 与多组件库绑定
-dboard presets · dboard add-preset <antd|shadcn|apple>   # 查看/一键添加官方内置组件库
+dboard presets · dboard add-preset <antd|shadcn|element-plus|apple>   # 查看/一键添加官方内置组件库
 dboard new-library <id> <名称> [--preset ...]            # 新建独立组件库
+dboard lib-config · dboard lib-runtime <库id> <bundle.js>  # 配置多框架代码映射与真实组件 Runtime
+dboard code <项目> [画板或节点id] [--target react|vue]   # 输出真实 React/Vue 业务代码（Design-to-Code）
 dboard library <项目> on|off             # 将已有项目转入/移出组件库
 dboard open <项目> [画板或节点id]          # 让 app 跳过去给用户看
 ```

@@ -9,7 +9,7 @@ export type Design = { vars?: Record<string, { type: string; value: unknown }>; 
 export type SnapshotLibrary = { id: string; name?: string; boards: Record<string, Node> };
 export type ProjectSnapshot = { design: Design; boards: Record<string, Node>; libraries?: SnapshotLibrary[] };
 
-const TYPES = new Set(['frame', 'text', 'rectangle', 'ellipse', 'path', 'svg', 'ref']);
+const TYPES = new Set(['frame', 'text', 'rectangle', 'ellipse', 'path', 'svg', 'ref', 'code']);
 const SIZE = (v: unknown) => v === undefined || typeof v === 'number' || v === 'fit_content' || v === 'fill_container';
 
 /** 结构校验：类型、尺寸取值、children 只在 frame 上、id 不重复；all 是整个项目的画板，libraries 是所属组绑定的外部组件库 */
@@ -34,6 +34,15 @@ export function validate(boards: Node[], all: Node[] = boards, libraries: Snapsh
         const expanded = expand(hit.node, catalog, [], [], hit.libId);
         for (const k of Object.keys((n.descendants as object) ?? {})) if (!find(expanded, k)) errs.push(`${at}：descendants 里的 ${k} 不是组件 ${hit.key} 里的节点`);
       }
+    }
+    if (n.type === 'code') {
+      if (n.children) errs.push(`${at}：code 组件节点不能有 children，文本请写 childrenText`);
+      const hasComp = typeof n.component === 'string' && n.component.trim().length > 0;
+      const hasRef = typeof n.ref === 'string' && n.ref.trim().length > 0;
+      if (!hasComp && !hasRef) errs.push(`${at}：code 节点需要 component 或 ref`);
+      if (n.props !== undefined && (!n.props || typeof n.props !== 'object' || Array.isArray(n.props))) errs.push(`${at}：code 节点的 props 必须是对象`);
+      if (n.styleOverrides !== undefined && (!n.styleOverrides || typeof n.styleOverrides !== 'object' || Array.isArray(n.styleOverrides)))
+        errs.push(`${at}：styleOverrides 必须是对象`);
     }
     if (n.children) {
       if (n.type !== 'frame') errs.push(`${at}：只有 frame 能有 children`);
@@ -322,7 +331,11 @@ const sz = (v: unknown) => (v === 'fill_container' ? 'fill' : v === 'fit_content
 export function outline(n: Node, depth = 99, d = 0): string[] {
   const bits = [`${'  '.repeat(d)}${n.id} ${n.type}${n.name ? ` "${n.name}"` : ''}`];
   if (n.reusable) bits.push('◆组件');
-  if (n.ref) bits.push(`◇实例→${n.ref}`);
+  if (n.type === 'code') {
+    const cname = typeof n.component === 'string' ? n.component : String(n.ref ?? 'Component');
+    const ov = n.styleOverrides && typeof n.styleOverrides === 'object' ? Object.keys(n.styleOverrides as object).length : 0;
+    bits.push(`<${cname}>${ov ? ` 覆写${ov}` : ''}`);
+  } else if (n.ref) bits.push(`◇实例→${n.ref}`);
   if (n.type !== 'text' || n.width !== undefined) bits.push(`${sz(n.width)}×${sz(n.height)}`);
   if (n.layout && n.layout !== 'none') bits.push(`${n.layout === 'vertical' ? '↓' : '→'}${n.gap ? ` gap${n.gap}` : ''}`);
   if (n.padding) bits.push(`pad${JSON.stringify(n.padding)}`);

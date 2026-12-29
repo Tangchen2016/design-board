@@ -25,6 +25,22 @@ export type AssetRow = AssetMeta & { data: Uint8Array };
 export type MigrateReport = { id: string; name: string; boards: number; nodes: number; assets: number; comments: number; history: number };
 export type GroupLibraryInfo = { id: string; name: string; sortOrder: number };
 export type GroupInfo = { id: string; name: string; description: string; projectCount: number; libraries: GroupLibraryInfo[] };
+export type CodeTargetConfig = {
+  package: string;
+  framework: 'react' | 'vue';
+  docsUrl?: string;
+  importStyle?: 'named' | 'default';
+};
+export type LibraryRuntimeConfig = {
+  entry: string;
+  css?: string;
+  exportName?: string;
+};
+export type LibraryCodeConfig = {
+  runtime?: LibraryRuntimeConfig;
+  defaultTarget?: string;
+  targets: Record<string, CodeTargetConfig>;
+};
 export type ProjectListItem = {
   id: string;
   name: string;
@@ -34,11 +50,12 @@ export type ProjectListItem = {
   isLibrary: boolean;
   componentCount: number;
   boundGroups: { id: string; name: string }[];
+  codeConfig: LibraryCodeConfig | null;
 };
-export type LibraryBundle = { id: string; name: string; design: Design; boards: Record<string, Node> };
+export type LibraryBundle = { id: string; name: string; design: Design; boards: Record<string, Node>; codeConfig: LibraryCodeConfig | null };
 
 const MAX_ASSET_BYTES = 20 * 1024 * 1024; // 单资源上限 20 MB
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -50,6 +67,9 @@ const MIME_BY_EXT: Record<string, string> = {
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
   '.json': 'application/json',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
 };
 
 export const mimeOf = (path: string) => MIME_BY_EXT[extname(path).toLowerCase()] ?? 'application/octet-stream';
@@ -179,6 +199,10 @@ export function initSchema(conn: DatabaseSync) {
     if (!cols.has('is_library')) conn.exec('ALTER TABLE projects ADD COLUMN is_library INTEGER NOT NULL DEFAULT 0');
     conn.exec('CREATE INDEX IF NOT EXISTS idx_projects_group ON projects (group_id)');
   }
+  if (ver < 3) {
+    const cols = new Set((conn.prepare('PRAGMA table_info(projects)').all() as { name: string }[]).map((c) => c.name));
+    if (!cols.has('code_config_json')) conn.exec('ALTER TABLE projects ADD COLUMN code_config_json TEXT');
+  }
   conn.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
 }
 
@@ -259,12 +283,12 @@ export function listProjects(): ProjectListItem[] {
   const conn = db();
   const rows = conn
     .prepare(
-      `SELECT p.id, p.name, p.group_id, g.name AS group_name, p.is_library
+      `SELECT p.id, p.name, p.group_id, g.name AS group_name, p.is_library, p.code_config_json
        FROM projects p
        LEFT JOIN groups g ON g.id = p.group_id
        ORDER BY p.id ASC`,
     )
-    .all() as { id: string; name: string; group_id: string | null; group_name: string | null; is_library: number }[];
+    .all() as { id: string; name: string; group_id: string | null; group_name: string | null; is_library: number; code_config_json: string | null }[];
   const boundRows = conn
     .prepare(
       `SELECT gl.library_project_id AS lib_id, g.id, g.name
@@ -299,7 +323,20 @@ export function listProjects(): ProjectListItem[] {
     isLibrary: Boolean(r.is_library),
     componentCount: compCounts.get(r.id) ?? 0,
     boundGroups: boundMap.get(r.id) ?? [],
+    codeConfig: r.code_config_json ? (JSON.parse(r.code_config_json) as LibraryCodeConfig) : null,
   }));
+}
+
+export function getProjectCodeConfig(projectId: string): LibraryCodeConfig | null {
+  const row = db().prepare('SELECT code_config_json FROM projects WHERE id = ?').get(projectId) as { code_config_json: string | null } | undefined;
+  if (!row) throw new Error(`没有项目 ${projectId}`);
+  return row.code_config_json ? (JSON.parse(row.code_config_json) as LibraryCodeConfig) : null;
+}
+
+export function setProjectCodeConfig(projectId: string, config: LibraryCodeConfig | null) {
+  if (!hasProject(projectId)) throw new Error(`没有项目 ${projectId}`);
+  const raw = config ? JSON.stringify(config) : null;
+  db().prepare('UPDATE projects SET code_config_json = ?, updated_at = ? WHERE id = ?').run(raw, new Date().toISOString(), projectId);
 }
 
 export function hasGroup(id: unknown): id is string {
@@ -420,19 +457,20 @@ export function setGroupLibraries(groupId: string, libraryIds: string[]) {
   });
 }
 
-export function getProjectGroupInfo(projectId: string): { group: { id: string; name: string } | null; isLibrary: boolean } {
+export function getProjectGroupInfo(projectId: string): { group: { id: string; name: string } | null; isLibrary: boolean; codeConfig: LibraryCodeConfig | null } {
   const row = db()
     .prepare(
-      `SELECT p.group_id, g.name AS group_name, p.is_library
+      `SELECT p.group_id, g.name AS group_name, p.is_library, p.code_config_json
        FROM projects p
        LEFT JOIN groups g ON g.id = p.group_id
        WHERE p.id = ?`,
     )
-    .get(projectId) as { group_id: string | null; group_name: string | null; is_library: number } | undefined;
+    .get(projectId) as { group_id: string | null; group_name: string | null; is_library: number; code_config_json: string | null } | undefined;
   if (!row) throw new Error(`没有项目 ${projectId}`);
   return {
     group: row.group_id && row.group_name ? { id: row.group_id, name: row.group_name } : null,
     isLibrary: Boolean(row.is_library),
+    codeConfig: row.code_config_json ? (JSON.parse(row.code_config_json) as LibraryCodeConfig) : null,
   };
 }
 
@@ -441,17 +479,23 @@ export function getProjectLibraries(projectId: string): LibraryBundle[] {
   const conn = db();
   const rows = conn
     .prepare(
-      `SELECT gl.library_project_id AS id, lp.name
+      `SELECT gl.library_project_id AS id, lp.name, lp.code_config_json
        FROM projects p
        JOIN group_libraries gl ON gl.group_id = p.group_id
        JOIN projects lp ON lp.id = gl.library_project_id
        WHERE p.id = ? AND gl.library_project_id != ?
        ORDER BY gl.sort_order ASC, gl.created_at ASC`,
     )
-    .all(projectId, projectId) as { id: string; name: string }[];
+    .all(projectId, projectId) as { id: string; name: string; code_config_json: string | null }[];
   return rows.map((r) => {
     const snap = getProjectSnapshot(r.id);
-    return { id: r.id, name: r.name, design: snap.design, boards: snap.boards };
+    return {
+      id: r.id,
+      name: r.name,
+      design: snap.design,
+      boards: snap.boards,
+      codeConfig: r.code_config_json ? (JSON.parse(r.code_config_json) as LibraryCodeConfig) : null,
+    };
   });
 }
 
@@ -529,7 +573,9 @@ export function createProject(
     if (!preset) throw new Error(`未知内置组件库预设：${opts.preset}`);
     inTx(db(), () => {
       db()
-        .prepare('INSERT INTO projects (id, name, pages_json, vars_json, themes_json, group_id, is_library, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .prepare(
+          'INSERT INTO projects (id, name, pages_json, vars_json, themes_json, group_id, is_library, code_config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        )
         .run(
           id,
           displayName,
@@ -538,6 +584,7 @@ export function createProject(
           JSON.stringify(preset.design.themes ?? {}),
           opts.groupId ?? null,
           1,
+          preset.codeConfig ? JSON.stringify(preset.codeConfig) : null,
           now,
           now,
         );

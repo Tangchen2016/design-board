@@ -307,9 +307,9 @@ test('项目组与多组件库绑定、跨库引用、实例覆写与删除保�
   assert.equal((await ops('D("btn")', {}, 'lib-base')).status, 200);
 });
 
-test('内置官方组件库预设（Ant Design 5 / shadcn/ui / Apple HIG）安装与跨库复用校验', async () => {
+test('内置官方组件库预设（Ant Design 5 / shadcn/ui / Element Plus / Apple HIG）安装、多框架 Code Targets 与 L1/L2 代码组件校验', async () => {
   const presets = await fetch(`${B}/__api/library-presets`).then((r) => r.json());
-  assert.deepEqual(presets.map((x) => x.id), ['antd', 'shadcn', 'apple']);
+  assert.deepEqual(presets.map((x) => x.id), ['antd', 'shadcn', 'element-plus', 'apple']);
   assert.ok(presets.every((x) => x.componentCount >= 8 && x.boardCount >= 1));
 
   // 安装全部内置预设，并验证每块画板都通过 doc.ts 结构校验
@@ -318,18 +318,42 @@ test('内置官方组件库预设（Ant Design 5 / shadcn/ui / Apple HIG）安�
     assert.equal(res.ok, true, pr.id);
     const design = await fetch(`${B}/__api/design?p=${pr.id}`).then((r) => r.json());
     const firstBoard = design.pages[0].boards[0].id;
-    // 对画板做一次轻量无害更新触发全量 validate()
     const check = await ops(`U(${JSON.stringify(firstBoard)}, { opacity: 1 })`, {}, pr.id);
     assert.equal(check.status, 200, `${pr.id} 结构校验失败: ${JSON.stringify(check)}`);
   }
 
-  // 给 g1 追加绑定 antd + shadcn（保留 lib-biz），并在 app1 中直接跨库复用 Ant Design 5 主按钮并覆写文案
-  assert.equal((await fetch(`${B}/__api/group/libraries`, { method: 'POST', body: JSON.stringify({ groupId: 'g1', libraries: ['lib-biz', 'antd', 'shadcn'] }) })).status, 200);
+  // 给 g1 追加绑定 antd + shadcn + element-plus（保留 lib-biz）
+  assert.equal(
+    (await fetch(`${B}/__api/group/libraries`, { method: 'POST', body: JSON.stringify({ groupId: 'g1', libraries: ['lib-biz', 'antd', 'shadcn', 'element-plus'] }) })).status,
+    200,
+  );
+
+  // 上传一个轻量 ESM Runtime Bundle 到 antd 并配置 runtime，验证 JS MIME 为 text/javascript
+  const bundleSrc = `export const Button = (p) => window.__DBOARD_REACT__.React.createElement('button', { style: p.style }, p.children);`;
+  const upJs = await fetch(`${B}/__api/asset`, {
+    method: 'POST',
+    body: JSON.stringify({ p: 'antd', path: 'runtime/bundle.js', dataBase64: Buffer.from(bundleSrc).toString('base64') }),
+  }).then((r) => r.json());
+  assert.equal(upJs.ok, true);
+  const jsRes = await fetch(`${B}/projects/antd/runtime/bundle.js`);
+  assert.equal(jsRes.status, 200);
+  assert.match(jsRes.headers.get('content-type') ?? '', /text\/javascript/);
+
+  const curCfg = (await fetch(`${B}/__api/library/code-config?p=antd`).then((r) => r.json())).codeConfig;
+  const setCfg = await fetch(`${B}/__api/library/code-config`, {
+    method: 'POST',
+    body: JSON.stringify({ p: 'antd', codeConfig: { ...curCfg, runtime: { entry: 'runtime/bundle.js' } } }),
+  }).then((r) => r.json());
+  assert.equal(setCfg.ok, true);
+
+  // 在 app1 中同时放 ref 实例与 type=code 节点（带 L1 props + L2 styleOverrides）
   const useAntd = await ops(
     `
     I("home", { id: "my-antd-btn", type: "ref", ref: "antd:btn-primary" });
     U("my-antd-btn/btn-primary-label", { content: "立即审批" });
+    I("home", { id: "live-btn", type: "code", name: "实时 AntD 按钮", ref: "antd:btn-primary", component: "Button", props: { type: "primary", danger: true }, childrenText: "强制驳回", styleOverrides: { borderRadius: 20, width: 160 } });
     I("home", { id: "my-shadcn-card", type: "ref", ref: "shadcn:card" });
+    I("home", { id: "my-ep-btn", type: "ref", ref: "element-plus:btn-primary" });
     `,
     {},
     'app1',
@@ -337,6 +361,28 @@ test('内置官方组件库预设（Ant Design 5 / shadcn/ui / Apple HIG）安�
   assert.equal(useAntd.status, 200, JSON.stringify(useAntd));
   const txt = await fetch(`${B}/__api/node?p=app1&id=my-antd-btn/btn-primary-label`).then((r) => r.json());
   assert.equal(txt.node.content, '立即审批');
+
+  // 验证多框架 Code API：同一画板分别输出 React 与 Vue 业务代码
+  const reactCode = await fetch(`${B}/__api/code?p=app1&id=home&target=react`).then((r) => r.json());
+  assert.ok(reactCode.imports.some((l) => l.includes("from 'antd'")));
+  assert.ok(reactCode.lines.some((l) => l.includes('<Button type="primary">立即审批</Button>')));
+  assert.ok(reactCode.lines.some((l) => l.includes('<Button type="primary" danger style={{ borderRadius: 20, width: 160 }}>强制驳回</Button>')));
+
+  const vueCode = await fetch(`${B}/__api/code?p=app1&id=home&target=vue`).then((r) => r.json());
+  assert.ok(vueCode.imports.some((l) => l.includes("from 'ant-design-vue'")));
+  assert.ok(vueCode.imports.some((l) => l.includes("from 'element-plus'")));
+  assert.ok(vueCode.lines.some((l) => l.includes('<a-button type="primary">立即审批</a-button>')));
+  assert.ok(vueCode.lines.some((l) => l.includes('<el-button type="primary">主要按钮</el-button>')));
+
+  // 验证 .dboard base64 导入为组件库
+  const expFile = join(root, 'export', 'ep.dboard');
+  assert.equal((await fetch(`${B}/__api/project/export`, { method: 'POST', body: JSON.stringify({ p: 'element-plus', out: expFile }) })).status, 200);
+  const imp64 = await fetch(`${B}/__api/project/import-base64`, {
+    method: 'POST',
+    body: JSON.stringify({ dataBase64: readFileSync(expFile).toString('base64'), id: 'ep-imported', asLibrary: true }),
+  }).then((r) => r.json());
+  assert.equal(imp64.ok, true);
+  assert.equal(imp64.projects[0].id, 'ep-imported');
 });
 
 test('改动能从 /__poll 拿到', async () => {

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { LibraryCodeConfig } from './db';
 import { Icon } from './icons';
 import { Avatar } from './panels';
 import { type GroupInfo, type ProjectInfo, projects as initProjects, switchProject } from './project';
@@ -38,8 +39,20 @@ export function Home() {
   const [defaultPreset, setDefaultPreset] = useState('');
   const [modal, setModal] = useState<'new-group' | 'new-project' | 'new-library' | 'promote-library' | null>(null);
   const [editLibGroup, setEditLibGroup] = useState<GroupInfo | null>(null);
+  const [editCodeLib, setEditCodeLib] = useState<ProjectInfo | null>(null);
   const [assignProj, setAssignProj] = useState<ProjectInfo | null>(null);
   const [toast, setToast] = useState('');
+  const importInputRef = useRef<HTMLInputElement>(null);
+
+  const importDboardFile = async (file: File) => {
+    const buf = new Uint8Array(await file.arrayBuffer());
+    let bin = '';
+    for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
+    const r = await callApi('/project/import-base64', 'POST', { dataBase64: btoa(bin), asLibrary: true });
+    if (r.error) return flash(r.error);
+    await reload();
+    flash(`已导入组件库：${(r.projects ?? []).map((x: { name: string }) => x.name).join('、')}`);
+  };
 
   const flash = (msg: string) => {
     setToast(msg);
@@ -130,6 +143,8 @@ export function Home() {
   const renderLibraryCard = (p: ProjectInfo) => {
     const st = stats[p.id];
     const bound = p.boundGroups ?? [];
+    const targets = Object.entries(p.codeConfig?.targets ?? {});
+    const hasRuntime = Boolean(p.codeConfig?.runtime?.entry);
     return (
       <div key={p.id} className="cv-home-card cv-home-card-lib" onClick={() => switchProject(p.id)}>
         <div className="cv-home-cover">
@@ -152,6 +167,16 @@ export function Home() {
               </span>
             </div>
             <span
+              className={`cv-proj-win ${targets.length || hasRuntime ? 'lib-on' : ''}`}
+              title="配置代码映射（React/Vue）与真实 Runtime"
+              onClick={(e) => {
+                e.stopPropagation();
+                setEditCodeLib(p);
+              }}
+            >
+              <Icon name="code" size={14} />
+            </span>
+            <span
               className="cv-proj-win"
               title="在新窗口打开组件库"
               onClick={(e) => {
@@ -162,8 +187,14 @@ export function Home() {
               <Icon name="external" size={14} />
             </span>
           </div>
-          {bound.length > 0 && (
+          {(targets.length > 0 || hasRuntime || bound.length > 0) && (
             <div className="row" style={{ gap: 5, flexWrap: 'wrap' }}>
+              {hasRuntime && <span className="cv-dev-badge">Live Runtime</span>}
+              {targets.map(([tk, cfg]) => (
+                <span key={tk} className="cv-team-badge mono" title={`${cfg.framework}: ${cfg.package}`}>
+                  {tk}: {cfg.package}
+                </span>
+              ))}
               {bound.map((g) => (
                 <span key={g.id} className="cv-team-badge">{g.name}</span>
               ))}
@@ -201,8 +232,22 @@ export function Home() {
           </>
         ) : (
           <>
+            <input
+              ref={importInputRef}
+              type="file"
+              accept=".dboard,.db,.sqlite"
+              hidden
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = '';
+                if (f) importDboardFile(f);
+              }}
+            />
             <button type="button" className="cv-tool" onClick={() => (setDefaultPreset(''), setModal('new-library'))}>
               <Icon name="plus" size={15} /> 新建组件库
+            </button>
+            <button type="button" className="cv-tool" onClick={() => importInputRef.current?.click()}>
+              <Icon name="download" size={14} /> 导入 .dboard
             </button>
             {bizProjects.length > 0 && (
               <button type="button" className="cv-tool" onClick={() => setModal('promote-library')}>
@@ -404,6 +449,17 @@ export function Home() {
             setEditLibGroup(null);
             await reload();
             flash(`已更新「${editLibGroup.name}」绑定的组件库`);
+          }}
+        />
+      )}
+      {editCodeLib && (
+        <LibraryCodeConfigModal
+          lib={editCodeLib}
+          onClose={() => setEditCodeLib(null)}
+          onDone={async () => {
+            setEditCodeLib(null);
+            await reload();
+            flash(`已更新「${editCodeLib.name}」的代码映射与 Runtime 配置`);
           }}
         />
       )}
@@ -715,6 +771,120 @@ function GroupLibrariesModal({
         <div className="row" style={{ justifyContent: 'flex-end', marginTop: 14 }}>
           <button type="button" className="cv-btn" onClick={onClose}>取消</button>
           <button type="button" className="cv-btn primary" disabled={saving} onClick={save}>{saving ? '保存中…' : '保存绑定'}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function LibraryCodeConfigModal({ lib, onClose, onDone }: { lib: ProjectInfo; onClose: () => void; onDone: () => void }) {
+  const init = lib.codeConfig;
+  const [reactPkg, setReactPkg] = useState(init?.targets?.react?.package ?? '');
+  const [reactDocs, setReactDocs] = useState(init?.targets?.react?.docsUrl ?? '');
+  const [vuePkg, setVuePkg] = useState(init?.targets?.vue?.package ?? '');
+  const [vueDocs, setVueDocs] = useState(init?.targets?.vue?.docsUrl ?? '');
+  const [defaultTarget, setDefaultTarget] = useState(init?.defaultTarget ?? 'react');
+  const [runtimeEntry, setRuntimeEntry] = useState(init?.runtime?.entry ?? '');
+  const [runtimeCss, setRuntimeCss] = useState(init?.runtime?.css ?? '');
+  const [err, setErr] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const uploadAsset = async (file: File, targetPath: string, setter: (v: string) => void) => {
+    const buf = new Uint8Array(await file.arrayBuffer());
+    let bin = '';
+    for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
+    const r = await callApi('/asset', 'POST', { p: lib.id, path: targetPath, dataBase64: btoa(bin) });
+    if (r.error) setErr(r.error);
+    else setter(targetPath);
+  };
+
+  const save = async () => {
+    const targets: LibraryCodeConfig['targets'] = {};
+    if (reactPkg.trim()) targets.react = { package: reactPkg.trim(), framework: 'react', ...(reactDocs.trim() ? { docsUrl: reactDocs.trim() } : {}) };
+    if (vuePkg.trim()) targets.vue = { package: vuePkg.trim(), framework: 'vue', ...(vueDocs.trim() ? { docsUrl: vueDocs.trim() } : {}) };
+    const codeConfig: LibraryCodeConfig = {
+      defaultTarget: targets[defaultTarget] ? defaultTarget : (Object.keys(targets)[0] ?? 'react'),
+      targets,
+      ...(runtimeEntry.trim() ? { runtime: { entry: runtimeEntry.trim(), ...(runtimeCss.trim() ? { css: runtimeCss.trim() } : {}) } } : {}),
+    };
+    setSaving(true);
+    const r = await callApi('/library/code-config', 'POST', { p: lib.id, codeConfig });
+    setSaving(false);
+    if (r.error) return setErr(r.error);
+    onDone();
+  };
+
+  return (
+    <div className="cv-mask cv-ui" onClick={onClose}>
+      <div className="cv-modal wide" onClick={(e) => e.stopPropagation()}>
+        <div className="row" style={{ marginBottom: 4 }}>
+          <b className="grow" style={{ fontSize: 16 }}>代码映射与真实 Runtime · {lib.name}</b>
+          <span className="cv-proj-win" onClick={onClose}><Icon name="close" size={16} /></span>
+        </div>
+        <p className="muted" style={{ margin: '0 0 12px', fontSize: 12.5 }}>
+          一套设计稿可同时映射多个框架代码包（如 React / Vue），并指定 1 套基准 ESM Runtime Bundle 在画布中实时渲染真实组件。
+        </p>
+
+        <div className="col" style={{ gap: 10 }}>
+          <div className="cv-set-sub" style={{ marginTop: 0 }}>多框架 Code Targets（Dev Mode 与 Agent 代码生成）</div>
+          <div className="row" style={{ gap: 8 }}>
+            <label className="field grow">
+              <span className="label">React 包名（如 antd / @bilibili/ee-design）</span>
+              <input className="cv-input mono" placeholder="antd" value={reactPkg} onChange={(e) => setReactPkg(e.target.value)} />
+            </label>
+            <label className="field grow">
+              <span className="label">文档链接（可选）</span>
+              <input className="cv-input" placeholder="https://ant.design/components" value={reactDocs} onChange={(e) => setReactDocs(e.target.value)} />
+            </label>
+          </div>
+          <div className="row" style={{ gap: 8 }}>
+            <label className="field grow">
+              <span className="label">Vue 包名（如 ant-design-vue / element-plus）</span>
+              <input className="cv-input mono" placeholder="ant-design-vue" value={vuePkg} onChange={(e) => setVuePkg(e.target.value)} />
+            </label>
+            <label className="field grow">
+              <span className="label">文档链接（可选）</span>
+              <input className="cv-input" placeholder="https://antdv.com/components" value={vueDocs} onChange={(e) => setVueDocs(e.target.value)} />
+            </label>
+          </div>
+          <div className="field">
+            <span className="label">默认交付框架</span>
+            <div className="cv-pill-list">
+              {(['react', 'vue'] as const).map((fw) => (
+                <button type="button" key={fw} className={`cv-choice ${defaultTarget === fw ? 'on' : ''}`} onClick={() => setDefaultTarget(fw)}>
+                  {fw === 'react' ? 'React' : 'Vue'}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="cv-set-sub">基准真实渲染 Runtime（可选 · 用于画布 L1 真实组件渲染）</div>
+          <div className="row" style={{ gap: 8, alignItems: 'flex-end' }}>
+            <label className="field grow">
+              <span className="label">ESM Bundle 路径或 URL</span>
+              <input className="cv-input mono" placeholder="runtime/bundle.js 或 http://127.0.0.1:..." value={runtimeEntry} onChange={(e) => setRuntimeEntry(e.target.value)} />
+            </label>
+            <label className="cv-btn" style={{ display: 'inline-flex', alignItems: 'center' }}>
+              上传 .js
+              <input type="file" accept=".js,.mjs" hidden onChange={(e) => e.target.files?.[0] && uploadAsset(e.target.files[0], 'runtime/bundle.js', setRuntimeEntry)} />
+            </label>
+          </div>
+          <div className="row" style={{ gap: 8, alignItems: 'flex-end' }}>
+            <label className="field grow">
+              <span className="label">样式表 CSS 路径或 URL（可选）</span>
+              <input className="cv-input mono" placeholder="runtime/bundle.css" value={runtimeCss} onChange={(e) => setRuntimeCss(e.target.value)} />
+            </label>
+            <label className="cv-btn" style={{ display: 'inline-flex', alignItems: 'center' }}>
+              上传 .css
+              <input type="file" accept=".css" hidden onChange={(e) => e.target.files?.[0] && uploadAsset(e.target.files[0], 'runtime/bundle.css', setRuntimeCss)} />
+            </label>
+          </div>
+        </div>
+
+        {err && <div style={{ color: '#d03a3a', fontSize: 12, marginTop: 8 }}>{err}</div>}
+        <div className="row" style={{ justifyContent: 'flex-end', marginTop: 14 }}>
+          <button type="button" className="cv-btn" onClick={onClose}>取消</button>
+          <button type="button" className="cv-btn primary" disabled={saving} onClick={save}>{saving ? '保存中…' : '保存配置'}</button>
         </div>
       </div>
     </div>

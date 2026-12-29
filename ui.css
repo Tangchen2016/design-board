@@ -340,6 +340,7 @@ kbd { font: 12px 'JetBrains Mono', ui-monospace, Menlo, monospace; background: #
 .cv-dev-copy:hover { border-color: #0d994e; color: #0c7a3e; background: #edf9f2; }
 .cv-dev-copy.on { border-color: #b7e4ca; background: #edf9f2; color: #0c7a3e; font-weight: 500; }
 .cv-dev-text { background: #f6f7f8; border-radius: 7px; padding: 8px 10px; font-size: 12px; color: #18191c; line-height: 1.55; white-space: pre-wrap; word-break: break-word; max-height: 120px; overflow-y: auto; user-select: text; }
+.cv-dev-warn { padding: 5px 8px; border-radius: 6px; background: #fff7e6; border: 1px solid #ffd591; color: #ad6800; font-size: 11px; line-height: 1.4; }
 .cv-dev-code { margin: 4px 0 0; padding: 10px 12px; border-radius: 8px; background: #18191c; color: #e3e5e7; font: 11.5px/1.6 'JetBrains Mono', ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto; user-select: text; }
 .cv-dev-tokens { display: flex; flex-direction: column; gap: 4px; }
 .cv-dev-tok { display: flex; align-items: center; gap: 7px; padding: 5px 8px; border-radius: 6px; background: #f7f8fa; font-size: 11.5px; cursor: pointer; }

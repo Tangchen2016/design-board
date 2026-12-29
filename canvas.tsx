@@ -4,6 +4,7 @@ import { type Box, boxOf, type Comment, Sidebar } from './panels';
 import type { Where } from './layers';
 import { Inspect } from './inspect';
 import { DevEmpty, DevInspect } from './dev';
+import { detachDomToPenNode } from './dom-detach';
 import { Present } from './present';
 import { Icon } from './icons';
 import { Settings, settings } from './settings';
@@ -413,6 +414,19 @@ export function Canvas() {
     return ops(`U(${JSON.stringify(id)}, ${JSON.stringify(props)})`, `${name}：${Object.keys(props).map((k) => PROP[k] ?? k).join('、')}`);
   };
 
+  const detachCodeNode = async () => {
+    if (!sel) return;
+    const f = frames.current.get(sel.board);
+    const id = idOf(sel.el);
+    const cur = nodeOf(sel.board, id);
+    if (!f || !cur) return;
+    const detached = detachDomToPenNode(sel.el, f, {
+      name: cur.name ?? String(cur.component ?? '已脱离组件'),
+      detachedFrom: String(cur.ref ?? cur.component ?? ''),
+    });
+    await ops(`R(${JSON.stringify(id)}, ${JSON.stringify(detached)})`, `L3 脱离代码组件：${cur.name ?? id}`);
+  };
+
   const startEdit = (p: Pick | null) => {
     if (!p) return;
     const n = nodeOf(p.board, idOf(p.el));
@@ -604,7 +618,7 @@ export function Canvas() {
           <DevEmpty />
         )
       ) : sel && selBox ? (
-        <Inspect board={sel.board} id={idOf(sel.el)} box={{ w: Math.round(selBox.w), h: Math.round(selBox.h) }} onSet={setProps} onEdit={() => startEdit(sel)} onGoto={selectNode} onOps={ops} />
+        <Inspect board={sel.board} id={idOf(sel.el)} box={{ w: Math.round(selBox.w), h: Math.round(selBox.h) }} onSet={setProps} onEdit={() => startEdit(sel)} onGoto={selectNode} onOps={ops} onDetachCode={detachCodeNode} />
       ) : (
         <aside className="cv-inspect cv-ui">
           <div className="cv-empty">

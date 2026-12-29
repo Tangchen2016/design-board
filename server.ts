@@ -1,9 +1,11 @@
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import type { Plugin } from 'vite';
-import { buildCatalog, collect, expand, find, uses } from './components';
+import { type ComponentCodeSpec, generateTreeCode } from './code-connect';
+import { buildCatalog, collect, expand, find, resolveComp, uses } from './components';
 import {
   addComment,
   bindGroupLibrary,
@@ -21,11 +23,13 @@ import {
   getBoard,
   getDesign,
   getLibraryConsumers,
+  getProjectCodeConfig,
   getProjectGroupInfo,
   getProjectLibraries,
   getProjectSnapshot,
   importProjectFromDboard,
   IS_APP,
+  type LibraryCodeConfig,
   listAssets,
   listBoardMeta,
   listComments,
@@ -36,6 +40,7 @@ import {
   type OpChange,
   putAsset,
   setGroupLibraries,
+  setProjectCodeConfig,
   setProjectGroup,
   setProjectLibrary,
   unbindGroupLibrary,
@@ -361,6 +366,41 @@ use('/__api', async (req, res) => {
       return fail((e as Error).message, 400);
     }
   }
+  if (route === 'POST /library/code-config') {
+    const pid = String(b.p ?? '');
+    if (!validProject(pid)) return fail(`没有项目 ${pid}`);
+    try {
+      const cfg = b.codeConfig === null ? null : (b.codeConfig as LibraryCodeConfig);
+      if (cfg !== null && (!cfg || typeof cfg !== 'object' || !cfg.targets || typeof cfg.targets !== 'object')) {
+        return fail('codeConfig 需要包含 targets 对象');
+      }
+      setProjectCodeConfig(pid, cfg);
+      notify('db:groups', { action: 'code-config', p: pid });
+      return send(res, { ok: true, codeConfig: cfg });
+    } catch (e) {
+      return fail((e as Error).message, 400);
+    }
+  }
+  if (route === 'POST /project/import-base64') {
+    const dataBase64 = String(b.dataBase64 ?? '');
+    if (!dataBase64) return fail('缺少文件内容 dataBase64');
+    return serial(async () => {
+      const tmp = join(tmpdir(), `db-import-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.dboard`);
+      try {
+        writeFileSync(tmp, Buffer.from(dataBase64, 'base64'));
+        const imported = importProjectFromDboard(tmp, { id: b.id ? String(b.id) : undefined, overwrite: Boolean(b.overwrite) });
+        for (const item of imported) {
+          if (b.asLibrary) setProjectLibrary(item.id, true);
+          notify('db:changed', { p: item.id, by: String(b.by ?? '你'), summary: '导入组件库', boards: [] });
+        }
+        return send(res, { ok: true, projects: imported });
+      } catch (e) {
+        return fail((e as Error).message, 422);
+      } finally {
+        rmSync(tmp, { force: true });
+      }
+    });
+  }
   if (route === 'POST /project/import') {
     const file = String(b.file ?? '');
     if (!file) return fail('缺少文件路径 file');
@@ -414,9 +454,31 @@ use('/__api', async (req, res) => {
   if (req.method === 'GET') {
     if (url.pathname === '/history') return send(res, history(p).reverse());
     if (url.pathname === '/assets') return send(res, listAssets(p));
+    if (url.pathname === '/library/code-config') return send(res, { codeConfig: getProjectCodeConfig(p) });
+    if (url.pathname === '/code') {
+      const target = b.target ? String(b.target) : undefined;
+      const { all, libs, catalog } = loadFull();
+      const selfCfg = getProjectCodeConfig(p);
+      const libCfgMap = new Map(libs.map((l) => [l.id, l.codeConfig]));
+      const root = b.id ? locate(String(b.id))?.node : all[0];
+      if (!root) return fail(`找不到画板或节点 ${b.id ?? ''}`);
+      const resCode = generateTreeCode({
+        root,
+        target,
+        resolveSpec: (ref) => {
+          const hit = resolveComp(ref, catalog);
+          if (!hit) return null;
+          return {
+            spec: (hit.node.code as ComponentCodeSpec | undefined) ?? null,
+            codeConfig: hit.libId ? (libCfgMap.get(hit.libId) ?? null) : selfCfg,
+          };
+        },
+      });
+      return send(res, resCode);
+    }
     if (url.pathname === '/design') {
       const d = getDesign(p);
-      const { group, isLibrary } = getProjectGroupInfo(p);
+      const { group, isLibrary, codeConfig } = getProjectGroupInfo(p);
       const libs = getProjectLibraries(p).map((l) => {
         const lBoards = l.design.pages.flatMap((pg) => pg.boards.map((bid) => l.boards[bid]).filter(Boolean));
         const components = lBoards.flatMap((root) =>
@@ -428,12 +490,13 @@ use('/__api', async (req, res) => {
             node: c,
           })),
         );
-        return { id: l.id, name: l.name, vars: l.design.vars ?? {}, themes: l.design.themes ?? {}, components };
+        return { id: l.id, name: l.name, vars: l.design.vars ?? {}, themes: l.design.themes ?? {}, codeConfig: l.codeConfig, components };
       });
       const metaMap = new Map(listBoardMeta(p).map((m) => [m.id, m]));
       return send(res, {
         group,
         isLibrary,
+        codeConfig,
         libraries: libs,
         vars: d.vars ?? {},
         themes: d.themes ?? {},

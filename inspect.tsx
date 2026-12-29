@@ -1,10 +1,10 @@
 // 右侧属性面板：选中节点后直接改属性（同 Pen / Figma 的 Design 面板），改动走操作脚本、进历史
 import { useEffect, useRef, useState } from 'react';
-import { components, nodeOf, refMeta } from './project';
+import { codeSpecOf, components, nodeOf, refMeta } from './project';
 import type { PenNode } from './pen-runtime';
 import { Icon } from './icons';
 
-const TYPE: Record<string, string> = { ref: '实例', frame: '容器', text: '文字', rectangle: '矩形', ellipse: '椭圆', path: '路径', svg: '图标' };
+const TYPE: Record<string, string> = { code: '代码组件', ref: '实例', frame: '容器', text: '文字', rectangle: '矩形', ellipse: '椭圆', path: '路径', svg: '图标' };
 const sizeText = (v: unknown) => (v === 'fill_container' ? 'fill' : v === undefined || v === 'fit_content' ? 'fit' : String(v));
 const sizeVal = (s: string) => (s === 'fill' ? 'fill_container' : s === 'fit' || s === '' ? null : Number(s));
 const numVal = (s: string) => (s.trim() === '' ? null : Number(s));
@@ -114,14 +114,153 @@ function Color({ label, value, onSet }: { label: string; value: unknown; onSet: 
   );
 }
 
-export function Inspect({ board, id, box, onSet, onEdit, onGoto, onOps }: { board: string; id: string; box: { w: number; h: number }; onSet: (id: string, props: Record<string, unknown>) => void; onEdit: () => void; onGoto: (id: string) => void; onOps: (code: string, summary: string) => void }) {
+export function Inspect({
+  board,
+  id,
+  box,
+  onSet,
+  onEdit,
+  onGoto,
+  onOps,
+  onDetachCode,
+}: {
+  board: string;
+  id: string;
+  box: { w: number; h: number };
+  onSet: (id: string, props: Record<string, unknown>) => void;
+  onEdit: () => void;
+  onGoto: (id: string) => void;
+  onOps: (code: string, summary: string) => void;
+  onDetachCode?: () => void;
+}) {
   const n: PenNode | null = nodeOf(board, id);
   if (!n) return null;
   const set = (k: string) => (v: unknown): unknown => onSet(id, { [k]: v });
   const isBoard = n.id === board;
+  const isCode = n.type === 'code';
   const isText = n.type === 'text';
   const frame = n.type === 'frame';
   const abs = n.layoutPosition === 'absolute' || n.x !== undefined;
+
+  if (isCode) {
+    const { spec, codeConfig, libName } = codeSpecOf(n);
+    const curProps = (n.props && typeof n.props === 'object' && !Array.isArray(n.props) ? (n.props as Record<string, unknown>) : {});
+    const overrides = (n.styleOverrides && typeof n.styleOverrides === 'object' && !Array.isArray(n.styleOverrides) ? (n.styleOverrides as Record<string, unknown>) : {});
+    const ovKeys = Object.keys(overrides).filter((k) => overrides[k] !== undefined && overrides[k] !== null && overrides[k] !== '');
+    const setCompProp = (k: string, v: unknown) => {
+      const next = { ...curProps };
+      if (v === null || v === undefined || v === '') delete next[k];
+      else next[k] = v;
+      return onSet(id, { props: next });
+    };
+    const setOverride = (k: string) => (v: unknown) => {
+      const next = { ...overrides };
+      if (v === null || v === undefined || v === '') delete next[k];
+      else next[k] = v;
+      return onSet(id, { styleOverrides: Object.keys(next).length ? next : null });
+    };
+    const schema = spec?.propSchema ?? {};
+    const compTitle = typeof n.component === 'string' ? n.component : spec?.component ?? String(n.ref ?? 'Component');
+    return (
+      <aside className="cv-inspect cv-ui">
+        <div className="cv-side-group" style={{ paddingTop: 14 }}>
+          代码组件 <span className="mono">{n.id}</span>
+        </div>
+        <div className="cv-props" style={{ padding: '0 14px 8px' }}>
+          <Field label="名称" value={n.name ?? ''} parse={(s) => s.trim() || null} onSet={set('name')} wide />
+        </div>
+        <div className="cv-comp cv-comp-inst">
+          <div className="row" style={{ gap: 6 }}>
+            <Icon name="code" size={13} />
+            <b className="grow cv-ellipsis">&lt;{compTitle} /&gt;</b>
+            <span className="cv-lib-mini">{codeConfig?.runtime ? 'Live' : '回退'}</span>
+          </div>
+          <div className="faint" style={{ fontSize: 11, marginTop: 4 }}>
+            {libName ? `来自组件库 · ${libName}` : '真实代码组件'}
+          </div>
+          <div className="row" style={{ gap: 6, marginTop: 8 }}>
+            {typeof n.ref === 'string' && n.ref && (
+              <button type="button" className="btn sm" onClick={() => onGoto(String(n.ref))}>打开组件库</button>
+            )}
+            {onDetachCode && (
+              <button type="button" className="btn sm" onClick={onDetachCode} title="L3 逃生舱：按画布当前真实渲染 DOM 脱离为可编辑图层">
+                脱离为图层 (L3)
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* L1 原生组件 Props */}
+        <div className="cv-block">
+          <div className="cv-prop-h">
+            <span className="faint">L1 · 组件属性 Props</span>
+            <span className="mono faint">{box.w} × {box.h}</span>
+          </div>
+          <div className="col" style={{ gap: 8 }}>
+            <Field label="文本" value={typeof n.childrenText === 'string' ? n.childrenText : ''} parse={(s) => (s === '' ? null : s)} onSet={set('childrenText')} wide />
+            {Object.entries(schema).map(([pk, field]) => {
+              const cur = curProps[pk] ?? spec?.props?.[pk];
+              if (field.type === 'boolean') {
+                const on = Boolean(cur);
+                return (
+                  <div key={pk} className="row" style={{ justifyContent: 'space-between', cursor: 'pointer' }} onClick={() => setCompProp(pk, !on)}>
+                    <span style={{ fontSize: 12 }}>{field.label ?? pk}</span>
+                    <span className={`switch ${on ? 'on' : ''}`} />
+                  </div>
+                );
+              }
+              if (field.type === 'enum' && field.options?.length) {
+                return (
+                  <div key={pk} className="col" style={{ gap: 4 }}>
+                    <span className="faint" style={{ fontSize: 11 }}>{field.label ?? pk}</span>
+                    <div className="cv-seg" style={{ flexWrap: 'wrap', marginBottom: 0 }}>
+                      {field.options.map((opt) => (
+                        <button type="button" key={opt} className={String(cur ?? '') === opt ? 'on' : ''} onClick={() => setCompProp(pk, opt)}>
+                          {opt}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              }
+              return (
+                <Field
+                  key={pk}
+                  label={field.label ?? pk}
+                  value={cur !== undefined && cur !== null ? String(cur) : ''}
+                  parse={(s) => (field.type === 'number' ? numVal(s) : s.trim() || null)}
+                  onSet={(v) => setCompProp(pk, v)}
+                  wide
+                />
+              );
+            })}
+          </div>
+        </div>
+
+        {/* L2 样式覆写（当组件 Props 不支持时） */}
+        <div className="cv-block">
+          <div className="cv-prop-h">
+            <span className="faint">L2 · 样式覆写 {ovKeys.length > 0 ? `(${ovKeys.length})` : ''}</span>
+            {ovKeys.length > 0 && (
+              <button type="button" className="cv-dev-copy" onClick={() => onSet(id, { styleOverrides: null })}>重置覆写</button>
+            )}
+          </div>
+          <div className="cv-props">
+            <Field label="W" value={overrides.width != null ? String(overrides.width) : ''} parse={numVal} onSet={setOverride('width')} />
+            <Field label="H" value={overrides.height != null ? String(overrides.height) : ''} parse={numVal} onSet={setOverride('height')} />
+            <Field label="圆角" value={overrides.borderRadius != null ? String(overrides.borderRadius) : ''} parse={numVal} onSet={setOverride('borderRadius')} />
+            <Field label="字号" value={overrides.fontSize != null ? String(overrides.fontSize) : ''} parse={numVal} onSet={setOverride('fontSize')} />
+            <Color label="背景" value={overrides.background} onSet={setOverride('background')} />
+            <Color label="文字" value={overrides.color} onSet={setOverride('color')} />
+            <Field label="内边距" value={overrides.padding != null ? String(overrides.padding) : ''} parse={(s) => s.trim() || null} onSet={setOverride('padding')} wide />
+          </div>
+          <div className="faint" style={{ fontSize: 11, marginTop: 6, lineHeight: 1.5 }}>
+            覆写直接注入组件 style；若需改动内部结构，点上方「脱离为图层 (L3)」。
+          </div>
+        </div>
+      </aside>
+    );
+  }
   return (
     <aside className="cv-inspect cv-ui">
       <div className="cv-side-group" style={{ paddingTop: 14 }}>

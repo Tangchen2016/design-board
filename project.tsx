@@ -1,5 +1,8 @@
-import { buildCatalog, collect, defaultTheme, expand, find, type N, type Themes, uses } from './components';
+import { buildCatalog, collect, defaultTheme, expand, find, type N, resolveComp, type Themes, uses } from './components';
+import type { ComponentCodeSpec } from './code-connect';
+import type { LibraryCodeConfig, LibraryRuntimeConfig } from './db';
 import { type PenDoc, type PenNode, renderBoard, type Theme } from './pen-runtime';
+import { unmountCodeRoots } from './runtime-loader';
 import { type FC, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 
 /** w / h：画板宽高，默认 1440 × 900（规范类长页面可以更高） */
@@ -14,15 +17,17 @@ export type ProjectInfo = {
   isLibrary?: boolean;
   componentCount?: number;
   boundGroups?: { id: string; name: string }[];
+  codeConfig?: LibraryCodeConfig | null;
 };
 export type GroupInfo = { id: string; name: string; description: string; projectCount: number; libraries: { id: string; name: string; sortOrder: number }[] };
 export type LibraryCompDef = { id: string; name: string; board: string; page: string; node: PenNode };
-export type LibraryInfo = { id: string; name: string; vars: PenDoc['vars']; themes: Themes; components: LibraryCompDef[] };
+export type LibraryInfo = { id: string; name: string; vars: PenDoc['vars']; themes: Themes; codeConfig?: LibraryCodeConfig | null; components: LibraryCompDef[] };
 
 // 项目数据存储在 SQLite（design-board.db）；数据从接口读，改动后原地刷新
 type DesignInfo = {
   group?: { id: string; name: string } | null;
   isLibrary?: boolean;
+  codeConfig?: LibraryCodeConfig | null;
   libraries?: LibraryInfo[];
   vars: PenDoc['vars'];
   themes: Themes;
@@ -37,6 +42,7 @@ export let themes: Themes = {};
 export let theme: Theme = {};
 export let projectGroup: { id: string; name: string } | null = null;
 export let projectIsLibrary = false;
+export let projectCodeConfig: LibraryCodeConfig | null = null;
 export let libraries: LibraryInfo[] = [];
 const themeKey = () => `design-board.theme.${project.id}`;
 // 节点里的图片写 images/x.png，按 /projects/<项目>/images/x.png 取
@@ -57,9 +63,10 @@ const applyDesign = (d: DesignInfo) => {
   for (let i = nextLibs.length - 1; i >= 0; i--) Object.assign(mergedThemes, nextLibs[i].themes ?? {});
   Object.assign(mergedThemes, d.themes ?? {});
 
-  const changed = JSON.stringify([vars, themes, libraries]) !== JSON.stringify([mergedVars, mergedThemes, nextLibs]);
+  const changed = JSON.stringify([vars, themes, libraries, projectCodeConfig]) !== JSON.stringify([mergedVars, mergedThemes, nextLibs, d.codeConfig ?? null]);
   projectGroup = d.group ?? null;
   projectIsLibrary = Boolean(d.isLibrary);
+  projectCodeConfig = d.codeConfig ?? null;
   libraries = nextLibs;
   vars = mergedVars;
   themes = mergedThemes;
@@ -133,6 +140,34 @@ export function refMeta(ref: string) {
   }
   return { libId: undefined, libName: undefined, compId: ref, compName: ref };
 }
+/** 获取任意节点（type=code 或 ref 实例）对应的组件代码契约与所属组件库配置 */
+export function codeSpecOf(n: PenNode): {
+  spec: ComponentCodeSpec | null;
+  codeConfig: LibraryCodeConfig | null;
+  libId?: string;
+  libName?: string;
+} {
+  const ref = typeof n.ref === 'string' ? n.ref : '';
+  const libIdFromNode = typeof n.lib === 'string' ? n.lib : undefined;
+  if (ref) {
+    const cat = currentCatalog();
+    const hit = resolveComp(ref, cat);
+    if (hit) {
+      const spec = (hit.node.code as ComponentCodeSpec | undefined) ?? null;
+      if (hit.libId) {
+        const lib = libraries.find((l) => l.id === hit.libId);
+        return { spec, codeConfig: lib?.codeConfig ?? null, libId: hit.libId, libName: lib?.name ?? hit.libId };
+      }
+      return { spec, codeConfig: projectCodeConfig, libId: project.id, libName: project.name };
+    }
+  }
+  if (libIdFromNode) {
+    const lib = libraries.find((l) => l.id === libIdFromNode);
+    return { spec: (n.code as ComponentCodeSpec | undefined) ?? null, codeConfig: lib?.codeConfig ?? (libIdFromNode === project.id ? projectCodeConfig : null), libId: libIdFromNode, libName: lib?.name ?? libIdFromNode };
+  }
+  return { spec: (n.code as ComponentCodeSpec | undefined) ?? null, codeConfig: projectCodeConfig };
+}
+
 export const shape = (d: DesignInfo) => JSON.stringify(d.pages);
 export let designShape = '';
 export const fetchDesign = (): Promise<DesignInfo> => get('/__api/design');
@@ -140,7 +175,24 @@ function NodeBoard({ id }: { id: string }) {
   const n = useSyncExternalStore((f) => (subs.add(f), () => subs.delete(f)), () => views.get(id));
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    if (n && ref.current) ref.current.replaceChildren(renderBoard(n, { page: { id: 'page', type: 'page' }, vars }, images, theme));
+    const host = ref.current;
+    if (!n || !host) return;
+    const runtimes = new Map<string, LibraryRuntimeConfig>();
+    if (projectCodeConfig?.runtime) runtimes.set(project.id, projectCodeConfig.runtime);
+    for (const l of libraries) if (l.codeConfig?.runtime) runtimes.set(l.id, l.codeConfig.runtime);
+    const cat = currentCatalog();
+    unmountCodeRoots(host);
+    host.replaceChildren(
+      renderBoard(n, { page: { id: 'page', type: 'page' }, vars }, images, theme, {
+        boardHost: host,
+        runtimes,
+        resolveFallback: (r) => {
+          const hit = resolveComp(r, cat);
+          return hit ? (expand(hit.node, cat, [], [], hit.libId) as PenNode) : null;
+        },
+      }),
+    );
+    return () => unmountCodeRoots(host);
   }, [n]);
   return <div ref={ref} style={{ width: Number(n?.width) || 1440, height: Number(n?.height) || 900 }} />;
 }

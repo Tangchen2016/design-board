@@ -123,9 +123,12 @@ const HELP = `dboard — 操作 Design Board app 的命令行（需要 app 开�
   OPS
   dboard revert <项目> [历史id]            撤销最近一次（或撤到某条历史之前）
   dboard new-project <id> <名称> [--group 组id]
-  dboard new-library <id> <名称> [--preset antd|shadcn|apple]   新建组件库（可基于官方预设派生）
-  dboard presets                           列出内置官方组件库预设（Ant Design 5 / shadcn/ui / Apple HIG）
+  dboard new-library <id> <名称> [--preset antd|shadcn|element-plus|apple]   新建组件库（可基于官方预设派生）
+  dboard presets                           列出内置官方组件库预设（Ant Design 5 / shadcn/ui / Element Plus / Apple HIG）
   dboard add-preset <预设id> [--id 新id] [--name 新名]          一键添加内置组件库到工作区
+  dboard lib-config <库id> [--react-pkg 包] [--vue-pkg 包] [--default react|vue]   查看或配置多框架代码映射
+  dboard lib-runtime <库id> <bundle.js> [bundle.css]            上传真实组件库 ESM Runtime Bundle 并启用画布 L1 渲染
+  dboard code <项目> [画板或节点id] [--target react|vue]         按组件契约输出真实 React / Vue 业务代码（供 Agent 使用）
 
 项目组与多组件库
   dboard groups                            列出所有项目组及绑定的组件库
@@ -264,9 +267,64 @@ switch (cmd) {
   }
   case 'add-preset': {
     const [preset] = pos;
-    if (!preset) die('用法：dboard add-preset <antd|shadcn|apple> [--id 自定义id] [--name 自定义名]');
+    if (!preset) die('用法：dboard add-preset <antd|shadcn|element-plus|apple> [--id 自定义id] [--name 自定义名]');
     const r = await api('/project/create', { preset, ...(flags.id ? { id: flags.id } : {}), ...(flags.name ? { name: flags.name } : {}), isLibrary: true });
     console.log(`已添加内置组件库 ${r.id}`);
+    break;
+  }
+  case 'lib-config': {
+    const p = await need(pos[0]);
+    const hasChanges = flags['react-pkg'] || flags['vue-pkg'] || flags.default || flags['runtime-js'] || flags['runtime-css'];
+    const cur = (await api(`/library/code-config?p=${p}`)).codeConfig ?? { targets: {} };
+    if (!hasChanges) {
+      console.log(JSON.stringify(cur, null, 2));
+      break;
+    }
+    const next = {
+      ...cur,
+      targets: { ...(cur.targets ?? {}) },
+      ...(flags.default ? { defaultTarget: flags.default } : {}),
+    };
+    if (flags['react-pkg']) next.targets.react = { ...(next.targets.react ?? {}), package: flags['react-pkg'], framework: 'react' };
+    if (flags['vue-pkg']) next.targets.vue = { ...(next.targets.vue ?? {}), package: flags['vue-pkg'], framework: 'vue' };
+    if (flags['runtime-js'] || flags['runtime-css']) {
+      next.runtime = {
+        ...(next.runtime ?? {}),
+        ...(flags['runtime-js'] ? { entry: flags['runtime-js'] } : {}),
+        ...(flags['runtime-css'] ? { css: flags['runtime-css'] } : {}),
+      };
+    }
+    await api('/library/code-config', { p, codeConfig: next });
+    console.log(`已更新 ${p} 代码映射配置：\n${JSON.stringify(next, null, 2)}`);
+    break;
+  }
+  case 'lib-runtime': {
+    const [rawP, jsFile, cssFile] = pos;
+    const p = await need(rawP);
+    if (!jsFile) die('用法：dboard lib-runtime <组件库id> <bundle.js> [bundle.css]');
+    const jsPath = resolve(jsFile);
+    if (!existsSync(jsPath)) die(`找不到文件：${jsPath}`);
+    await api('/asset', { p, path: 'runtime/bundle.js', dataBase64: readFileSync(jsPath).toString('base64'), mime: 'text/javascript; charset=utf-8' });
+    let cssTarget;
+    if (cssFile) {
+      const cssPath = resolve(cssFile);
+      if (!existsSync(cssPath)) die(`找不到 CSS 文件：${cssPath}`);
+      cssTarget = 'runtime/bundle.css';
+      await api('/asset', { p, path: cssTarget, dataBase64: readFileSync(cssPath).toString('base64'), mime: 'text/css; charset=utf-8' });
+    }
+    const cur = (await api(`/library/code-config?p=${p}`)).codeConfig ?? { targets: {} };
+    const next = { ...cur, runtime: { entry: 'runtime/bundle.js', ...(cssTarget ? { css: cssTarget } : cur.runtime?.css ? { css: cur.runtime.css } : {}) } };
+    await api('/library/code-config', { p, codeConfig: next });
+    console.log(`已上传并启用 ${p} 真实 Runtime Bundle（runtime/bundle.js${cssTarget ? ` + ${cssTarget}` : ''}）`);
+    break;
+  }
+  case 'code': {
+    const [rawP, id] = pos;
+    const p = await need(rawP);
+    const q = new URLSearchParams({ p, ...(id ? { id } : {}), ...(flags.target ? { target: flags.target } : {}) });
+    const r = await api(`/code?${q}`);
+    if (r.imports?.length) console.log(`${r.imports.join('\n')}\n`);
+    console.log((r.lines ?? []).join('\n'));
     break;
   }
   case 'groups': {

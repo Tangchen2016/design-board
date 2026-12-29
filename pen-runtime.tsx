@@ -1,4 +1,7 @@
 // 把 Pen 式节点树渲染成 DOM 画板；布局语义按 Pen 的 flex 模型映射到 CSS flex
+// 同时支持 type: "code" 真实代码组件节点（L1 Runtime 渲染 + L2 styleOverrides + 无 Runtime 时自动回退视觉层）
+import type { LibraryRuntimeConfig } from './db';
+import { normalizeStyleOverrides, renderLiveCodeElement } from './runtime-loader';
 
 type Fill = string | { type: string; [k: string]: unknown };
 export type PenNode = {
@@ -28,7 +31,14 @@ const FONT: Record<string, string> = {
   'JetBrains Mono': "'JetBrains Mono', ui-monospace, Menlo, 'PingFang SC', monospace",
 };
 
-type Ctx = { doc: PenDoc; theme: Theme; images: Record<string, string> };
+export type CodeRenderCtx = {
+  boardHost?: HTMLElement;
+  runtimes: Map<string, LibraryRuntimeConfig>;
+  resolveFallback?: (ref: string) => PenNode | null;
+  onRuntimeReady?: () => void;
+};
+
+type Ctx = { doc: PenDoc; theme: Theme; images: Record<string, string>; code?: CodeRenderCtx };
 
 export function resolveColor(c: unknown, vars: PenDoc['vars'], theme: Theme): string {
   return color(c, { doc: { page: { id: 'page', type: 'page' }, vars }, theme, images: {} });
@@ -98,8 +108,81 @@ function size(s: CSSStyleDeclaration, n: PenNode, dir: string) {
   if (typeof n[main] === 'number' || n[main] == null || n[main] === 'fit_content') s.flexShrink = '0';
 }
 
+function applyInlineStyleOverrides(el: HTMLElement, overrides: unknown) {
+  if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) return;
+  const norm = normalizeStyleOverrides(overrides as Record<string, unknown>);
+  for (const [k, v] of Object.entries(norm)) {
+    if (v === undefined || v === null || v === '') continue;
+    const cssVal = typeof v === 'number' && !['opacity', 'fontWeight', 'lineHeight', 'zIndex'].includes(k) ? `${v}px` : String(v);
+    (el.style as unknown as Record<string, string>)[k] = cssVal;
+  }
+}
+
 function build(n: PenNode, parentDir: string, ctx0: Ctx): HTMLElement | SVGElement {
   const ctx = n.theme ? { ...ctx0, theme: { ...ctx0.theme, ...(n.theme as Theme) } } : ctx0;
+  if (n.type === 'code') {
+    const host = document.createElement('div');
+    host.className = 'pen-code-host';
+    host.dataset.layer = n.name ?? String(n.component ?? n.ref ?? 'Component');
+    host.dataset.id = n.id;
+    host.dataset.type = 'code';
+    host.dataset.codeHost = '1';
+    if (n.ref) host.dataset.ref = String(n.ref);
+    host.style.boxSizing = 'border-box';
+    host.style.position = 'relative';
+    host.style.display = 'inline-flex';
+    host.style.alignItems = 'center';
+    place(host.style, n, parentDir);
+
+    const refStr = typeof n.ref === 'string' ? n.ref : '';
+    const libId = typeof n.lib === 'string' ? n.lib : refStr.includes(':') ? refStr.split(':')[0] : '';
+    const runtime = libId ? ctx.code?.runtimes.get(libId) : undefined;
+    const overrides = (n.styleOverrides as Record<string, unknown> | undefined) ?? undefined;
+    const compName = typeof n.component === 'string' && n.component ? n.component : refStr.split(':').pop() || 'Component';
+    const props = (n.props && typeof n.props === 'object' && !Array.isArray(n.props) ? (n.props as Record<string, unknown>) : {});
+    const childrenText = typeof n.childrenText === 'string' ? n.childrenText : undefined;
+
+    if (runtime) {
+      const mountedSync = renderLiveCodeElement({
+        boardHost: ctx.code?.boardHost,
+        container: host,
+        libId,
+        runtime,
+        componentName: compName,
+        props,
+        childrenText,
+        styleOverrides: overrides,
+        themeMode: ctx.theme.mode ?? 'light',
+        onLoaded: ctx.code?.onRuntimeReady,
+      });
+      if (!mountedSync) {
+        host.innerHTML = `<div style="padding:6px 12px;border-radius:6px;border:1px dashed #c4b5fd;background:#f6f5ff;color:#6d28d9;font-size:12px">加载 &lt;${compName} /&gt;…</div>`;
+      }
+      return host;
+    }
+
+    // 未配置 Runtime Bundle 时，优雅回退到对应的视觉组件并叠加 L2 样式覆写
+    const fb = refStr ? ctx.code?.resolveFallback?.(refStr) : null;
+    if (fb) {
+      const cloned = build({ ...fb, id: `${n.id}__fb`, x: undefined, y: undefined, layoutPosition: undefined }, 'horizontal', ctx);
+      if (cloned instanceof HTMLElement) {
+        if (childrenText !== undefined) {
+          const t = cloned.querySelector('[data-type="text"]');
+          if (t) t.textContent = childrenText;
+        }
+        applyInlineStyleOverrides(cloned, overrides);
+      }
+      host.appendChild(cloned);
+      return host;
+    }
+
+    const chip = document.createElement('div');
+    chip.style.cssText = 'padding:6px 12px;border-radius:6px;border:1px solid #c4b5fd;background:#f6f5ff;color:#6d28d9;font:500 12px/1.4 ui-monospace,Menlo,monospace';
+    chip.textContent = `<${compName}${childrenText ? `>${childrenText}</${compName}>` : ' />'}`;
+    applyInlineStyleOverrides(chip, overrides);
+    host.appendChild(chip);
+    return host;
+  }
   if (n.type === 'path') {
     const NS = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(NS, 'svg');
@@ -195,6 +278,7 @@ function build(n: PenNode, parentDir: string, ctx0: Ctx): HTMLElement | SVGEleme
   }
   if (n.opacity != null) s.opacity = String(n.opacity);
   if (n.rotation) s.transform = `rotate(${n.rotation}deg)`;
+  if (n.styleOverrides) applyInlineStyleOverrides(el, n.styleOverrides);
   place(s, n, parentDir);
   return el;
 }
@@ -213,8 +297,8 @@ function place(s: CSSStyleDeclaration, n: PenNode, parentDir: string) {
 }
 
 /** 渲染一个顶层画板；位置归零，由画布摆放 */
-export function renderBoard(n: PenNode, doc: PenDoc, images: Record<string, string>, theme: Theme = {}) {
-  const el = build({ ...n, x: 0, y: 0 }, 'none', { doc, theme, images }) as HTMLElement;
+export function renderBoard(n: PenNode, doc: PenDoc, images: Record<string, string>, theme: Theme = {}, code?: CodeRenderCtx) {
+  const el = build({ ...n, x: 0, y: 0 }, 'none', { doc, theme, images, code }) as HTMLElement;
   el.style.position = 'relative';
   el.style.left = el.style.top = '';
   return el;
