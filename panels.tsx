@@ -7,11 +7,12 @@ import { openSettings } from './settings';
 export type Comment = { id: string; board: string; x: number; y: number; text: string; at: string };
 export type Box = { x: number; y: number; w: number; h: number };
 
-/** 元素在画板内的坐标（不受画布缩放影响） */
-export const boxOf = (el: Element, frame: Element, s: number): Box => {
+/** 元素在画板内的坐标（不受画布缩放影响；用 DOM 当前实际缩放比计算，避免缩放渲染当帧旧 DOM 除新 scale 导致选框脱离） */
+export const boxOf = (el: Element, frame: HTMLElement, fallbackS = 1): Box => {
   const r = el.getBoundingClientRect();
   const f = frame.getBoundingClientRect();
-  return { x: Math.round((r.left - f.left) / s), y: Math.round((r.top - f.top) / s), w: Math.round(r.width / s), h: Math.round(r.height / s) };
+  const s = frame.offsetWidth > 0 && f.width > 0 ? f.width / frame.offsetWidth : fallbackS;
+  return { x: (r.left - f.left) / s, y: (r.top - f.top) / s, w: r.width / s, h: r.height / s };
 };
 
 const AV = ['#4c6de4', '#1f8a4c', '#e06a14', '#6b4fd8', '#00699d', '#c2416b'];

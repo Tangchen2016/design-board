@@ -171,8 +171,8 @@ body {
 .cv-swatch { width: 12px; height: 12px; border-radius: 3px; border: 1px solid rgba(0, 0, 0, 0.12); flex-shrink: 0; }
 .cv-swatch.lg { width: 28px; height: 28px; border-radius: 6px; }
 .cv-ov { position: absolute; pointer-events: none; box-sizing: border-box; z-index: 2; }
-.cv-ov.hov { border: 1px solid #4c8dff; }
-.cv-ov.sel { border: 1.5px solid #1f6fff; }
+.cv-ov.hov { outline: 1px solid #4c8dff; }
+.cv-ov.sel { outline: 1.5px solid #1f6fff; }
 .cv-ov.meas { background: #ff3366; }
 .cv-size, .cv-meas { position: absolute; background: #1f6fff; color: #fff; font: 600 11px/1 system-ui; padding: 3px 5px; border-radius: 3px; white-space: nowrap; transform-origin: 50% 0; }
 .cv-size { left: 50%; top: calc(100% + 4px); }

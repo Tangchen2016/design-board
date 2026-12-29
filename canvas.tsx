@@ -1,4 +1,4 @@
-import { type PointerEvent as RPointerEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { type PointerEvent as RPointerEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, boards, designShape, fetchDesign, hOf, nodeOf, project, refresh, setTheme, shape, theme, themes, themeText, watch, wOf } from './project';
 import { type Box, boxOf, type Comment, Sidebar } from './panels';
 import type { Where } from './layers';
@@ -54,19 +54,19 @@ function measure(a: Box, b: Box) {
   if (inner && outer) {
     const cy = inner.y + inner.h / 2;
     const cx = inner.x + inner.w / 2;
-    lines.push({ x: outer.x, y: cy, w: inner.x - outer.x, h: 0, v: inner.x - outer.x });
-    lines.push({ x: inner.x + inner.w, y: cy, w: outer.x + outer.w - inner.x - inner.w, h: 0, v: outer.x + outer.w - inner.x - inner.w });
-    lines.push({ x: cx, y: outer.y, w: 0, h: inner.y - outer.y, v: inner.y - outer.y });
-    lines.push({ x: cx, y: inner.y + inner.h, w: 0, h: outer.y + outer.h - inner.y - inner.h, v: outer.y + outer.h - inner.y - inner.h });
+    lines.push({ x: outer.x, y: cy, w: inner.x - outer.x, h: 0, v: Math.round(inner.x - outer.x) });
+    lines.push({ x: inner.x + inner.w, y: cy, w: outer.x + outer.w - inner.x - inner.w, h: 0, v: Math.round(outer.x + outer.w - inner.x - inner.w) });
+    lines.push({ x: cx, y: outer.y, w: 0, h: inner.y - outer.y, v: Math.round(inner.y - outer.y) });
+    lines.push({ x: cx, y: inner.y + inner.h, w: 0, h: outer.y + outer.h - inner.y - inner.h, v: Math.round(outer.y + outer.h - inner.y - inner.h) });
     return lines.filter((l) => l.v > 0);
   }
   const cy = a.y + a.h / 2;
   const cx = a.x + a.w / 2;
-  if (b.x >= a.x + a.w) lines.push({ x: a.x + a.w, y: cy, w: b.x - a.x - a.w, h: 0, v: b.x - a.x - a.w });
-  if (b.x + b.w <= a.x) lines.push({ x: b.x + b.w, y: cy, w: a.x - b.x - b.w, h: 0, v: a.x - b.x - b.w });
-  if (b.y >= a.y + a.h) lines.push({ x: cx, y: a.y + a.h, w: 0, h: b.y - a.y - a.h, v: b.y - a.y - a.h });
-  if (b.y + b.h <= a.y) lines.push({ x: cx, y: b.y + b.h, w: 0, h: a.y - b.y - b.h, v: a.y - b.y - b.h });
-  return lines;
+  if (b.x >= a.x + a.w) lines.push({ x: a.x + a.w, y: cy, w: b.x - a.x - a.w, h: 0, v: Math.round(b.x - a.x - a.w) });
+  if (b.x + b.w <= a.x) lines.push({ x: b.x + b.w, y: cy, w: a.x - b.x - b.w, h: 0, v: Math.round(a.x - b.x - b.w) });
+  if (b.y >= a.y + a.h) lines.push({ x: cx, y: a.y + a.h, w: 0, h: b.y - a.y - a.h, v: Math.round(b.y - a.y - a.h) });
+  if (b.y + b.h <= a.y) lines.push({ x: cx, y: b.y + b.h, w: 0, h: a.y - b.y - b.h, v: Math.round(a.y - b.y - b.h) });
+  return lines.filter((l) => l.v > 0);
 }
 
 export function Canvas() {
@@ -452,11 +452,13 @@ export function Canvas() {
                 onPointerLeave={() => setHover(null)}
               >
                 <b.Board />
-                {hovBox && hover?.board === b.id && <div className="cv-ov hov" style={{ left: hovBox.x, top: hovBox.y, width: hovBox.w, height: hovBox.h, borderWidth: k }} />}
+                {hovBox && hover?.board === b.id && (
+                  <div className="cv-ov hov" style={{ left: hovBox.x, top: hovBox.y, width: hovBox.w, height: hovBox.h, outlineWidth: k, outlineOffset: -0.5 * k }} />
+                )}
                 {selBox && sel?.board === b.id && (
-                  <div className="cv-ov sel" style={{ left: selBox.x, top: selBox.y, width: selBox.w, height: selBox.h, borderWidth: 1.5 * k }}>
-                    <span className="cv-size" style={{ transform: `translateX(-50%) scale(${k})` }}>
-                      {selBox.w} × {selBox.h}
+                  <div className="cv-ov sel" style={{ left: selBox.x, top: selBox.y, width: selBox.w, height: selBox.h, outlineWidth: 1.5 * k, outlineOffset: -0.75 * k }}>
+                    <span className="cv-size" style={{ top: `calc(100% + ${4 * k}px)`, transform: `translateX(-50%) scale(${k})` }}>
+                      {Math.round(selBox.w)} × {Math.round(selBox.h)}
                     </span>
                   </div>
                 )}
@@ -518,7 +520,7 @@ export function Canvas() {
         })()}
 
       {draft && <NoteBox at={{ left: draft.sx + 12, top: draft.sy + 12 }} onSave={saveDraft} onCancel={() => setDraft(null)} />}
-      {edit && <EditBox edit={edit} host={ref.current} onSave={saveEdit} onCancel={() => setEdit(null)} />}
+      {edit && <EditBox edit={edit} view={view} host={ref.current} onSave={saveEdit} onCancel={() => setEdit(null)} />}
 
       {ui && <Sidebar
         onSelectNode={selectNode}
@@ -541,7 +543,7 @@ export function Canvas() {
         }}
       />}
       {!ui ? null : sel && selBox ? (
-        <Inspect board={sel.board} id={idOf(sel.el)} box={selBox} onSet={setProps} onEdit={() => startEdit(sel)} onGoto={selectNode} onOps={ops} />
+        <Inspect board={sel.board} id={idOf(sel.el)} box={{ w: Math.round(selBox.w), h: Math.round(selBox.h) }} onSet={setProps} onEdit={() => startEdit(sel)} onGoto={selectNode} onOps={ops} />
       ) : (
         <aside className="cv-inspect cv-ui">
           <div className="cv-empty">
@@ -622,18 +624,35 @@ function NoteBox({ at, onSave, onCancel }: { at: { left: number; top: number }; 
   );
 }
 
-/** 原地改字：盖在元素上的输入框，字号随缩放；Enter 保存（改节点的 content），Esc 取消 */
-function EditBox({ edit, host, onSave, onCancel }: { edit: Edit; host: HTMLElement | null; onSave: (t: string) => void; onCancel: () => void }) {
+/** 原地改字：盖在元素上的输入框，字号和位置随画布缩放平移实时贴合；Enter 保存，Esc 取消 */
+function EditBox({ edit, view, host, onSave, onCancel }: { edit: Edit; view: View; host: HTMLElement | null; onSave: (t: string) => void; onCancel: () => void }) {
   const [text, setText] = useState(edit.draft ?? edit.old);
   const done = useRef(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const focus = useCallback((el: HTMLInputElement | null) => {
+    inputRef.current = el;
     el?.focus({ preventScroll: true });
     el?.select();
   }, []);
+  const cs = getComputedStyle(edit.el);
+  const syncPos = useCallback(() => {
+    const inp = inputRef.current;
+    if (!inp || !edit.el.isConnected) return;
+    const r = edit.el.getBoundingClientRect();
+    const h = host?.getBoundingClientRect() ?? { left: 0, top: 0 };
+    const s = r.height / (edit.el.offsetHeight || r.height) || view.s;
+    inp.style.left = `${r.left - h.left - 4}px`;
+    inp.style.top = `${r.top - h.top - 4}px`;
+    inp.style.width = `${Math.max(r.width + 40, 160)}px`;
+    inp.style.height = `${Math.max(r.height + 8, 28)}px`;
+    inp.style.fontSize = `${Math.max(Number.parseFloat(cs.fontSize) * s, 12)}px`;
+  }, [edit.el, host, cs.fontSize, view.s]);
+  useLayoutEffect(() => {
+    syncPos();
+  }, [syncPos, view.x, view.y, view.s]);
   const r = edit.el.getBoundingClientRect();
   const h = host?.getBoundingClientRect() ?? { left: 0, top: 0 };
-  const cs = getComputedStyle(edit.el);
-  const s = r.height / (edit.el.offsetHeight || r.height) || 1;
+  const s = r.height / (edit.el.offsetHeight || r.height) || view.s;
   const finish = (save: boolean) => {
     if (done.current) return;
     done.current = true;
