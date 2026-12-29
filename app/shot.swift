@@ -10,6 +10,13 @@ import WebKit
 
 let SHOT_PORT: UInt16 = 5198
 
+/// 离屏渲染专用窗口：禁止 AppKit 自动拉回可见屏幕，也不参与焦点/全屏 Space
+private final class OffscreenWindow: NSWindow {
+  override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+  override var canBecomeKey: Bool { false }
+  override var canBecomeMain: Bool { false }
+}
+
 final class Shot: NSObject, WKNavigationDelegate {
   private let win: NSWindow
   private let web: WKWebView
@@ -17,17 +24,23 @@ final class Shot: NSObject, WKNavigationDelegate {
   private var queue: [(@escaping () -> Void) -> Void] = []
   private var busy = false
   private var lastDone = Date.distantPast
+  private static let offscreenOrigin = NSPoint(x: -30000, y: -30000)
 
   override init() {
-    // ponytail: 放在屏幕外的窗口里，WebKit 才会真正绘制；一次只渲染一个，导出几十块要排队
-    win = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 1440, height: 900), styleMask: [.borderless], backing: .buffered, defer: false)
+    // 放在屏幕外且完全透明、不拦鼠标、不进全屏 Space、压在桌面层以下，WebKit 照常绘制且绝不会盖到任何 App
+    win = OffscreenWindow(contentRect: NSRect(origin: Self.offscreenOrigin, size: NSSize(width: 1440, height: 900)), styleMask: [.borderless], backing: .buffered, defer: false)
     web = WKWebView(frame: NSRect(x: 0, y: 0, width: 1440, height: 900))
     super.init()
     win.isReleasedWhenClosed = false
-    win.collectionBehavior = [.transient, .ignoresCycle, .stationary]
+    win.alphaValue = 0
+    win.isOpaque = false
+    win.backgroundColor = .clear
+    win.hasShadow = false
+    win.ignoresMouseEvents = true
+    win.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) - 1)
+    win.collectionBehavior = [.ignoresCycle, .stationary, .fullScreenNone]
     win.isExcludedFromWindowsMenu = true
     win.contentView = web
-    win.orderBack(nil)
     web.navigationDelegate = self
   }
 
@@ -39,7 +52,11 @@ final class Shot: NSObject, WKNavigationDelegate {
     next()
   }
   private func next() {
-    guard !busy, !queue.isEmpty else { return }
+    guard !busy else { return }
+    guard !queue.isEmpty else {
+      win.orderOut(nil)
+      return
+    }
     busy = true
     let job = queue.removeFirst()
     job { [weak self] in
@@ -53,8 +70,9 @@ final class Shot: NSObject, WKNavigationDelegate {
   /// clean：要出图（PNG / PDF）。WebKit 画模糊阴影共用一块缓冲区，上一次绘制后约 2 秒才释放，
   /// 这之前画的阴影下缘会多出一行 1px 的线，所以离上一个任务不到 2.2 秒就等够再截：单张不受影响，连续导出每块多等约 2 秒
   private func render(_ url: URL, w: CGFloat, h: CGFloat, clean: Bool = false, then: @escaping (Bool) -> Void) {
-    win.setContentSize(NSSize(width: w, height: h))
+    win.setFrame(NSRect(origin: Self.offscreenOrigin, size: NSSize(width: w, height: h)), display: false)
     web.frame = NSRect(x: 0, y: 0, width: w, height: h)
+    win.orderBack(nil)
     let start = Date()
     loaded = { [weak self] in
       guard let self else { return }
