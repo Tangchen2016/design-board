@@ -129,6 +129,9 @@ export function UsagePane({ project, page, board }: { project?: string; page?: s
           <b>小改自己来</b>：双击改文字、拖图层调顺序、右侧面板改尺寸 / 布局 / 颜色，都记进历史，⌘Z 撤销；大改让 Agent 来。
         </li>
         <li>
+          <b>Design / Dev 模式</b>：按 ⇧D 或点底部切换栏进入 Dev 模式（绿色选框）：只读防误改，选中后悬停自动测距，右侧可直接复制 CSS / Tailwind / JSON、设计变量 Tokens、文案、SVG 与图片资源。
+        </li>
+        <li>
           <b>组件库</b>：左侧「组件」页签是这个项目的组件，点一下跳到定义；改组件，所有实例一起变。选中实例里的文字直接改，只影响这一处。
         </li>
         <li>
@@ -143,11 +146,12 @@ export function UsagePane({ project, page, board }: { project?: string; page?: s
 }
 
 const KEYS: [string, string][] = [
+  ['⇧D', '切换 Design / Dev 模式'],
   ['V', '选择'],
   ['C', '批注'],
   ['P', '演示'],
-  ['双击文字', '直接改字'],
-  ['按住 Alt', '测量间距'],
+  ['双击文字', '直接改字（Design 模式）'],
+  ['按住 Alt', '测量间距（Dev 模式自动测距）'],
   ['⌘Z', '撤销上一次改动'],
   ['⌥↑ / ⌥↓', '切换页面'],
   ['⌘0 / ⇧1', '100% / 适应'],

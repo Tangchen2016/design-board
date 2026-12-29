@@ -3,6 +3,7 @@ import { api, boards, designShape, fetchDesign, hOf, nodeOf, project, refresh, s
 import { type Box, boxOf, type Comment, Sidebar } from './panels';
 import type { Where } from './layers';
 import { Inspect } from './inspect';
+import { DevEmpty, DevInspect } from './dev';
 import { Present } from './present';
 import { Icon } from './icons';
 import { Settings, settings } from './settings';
@@ -73,6 +74,8 @@ export function Canvas() {
   const ref = useRef<HTMLDivElement>(null);
   const frames = useRef(new Map<string, HTMLDivElement>());
   const [view, setView] = useState<View>({ x: SIDE + 40, y: 80, s: 0.25 });
+  const [workspace, setWorkspace] = useState<'design' | 'dev'>(() => (localStorage.getItem('design-board.workspace') === 'dev' ? 'dev' : 'design'));
+  const dev = workspace === 'dev';
   const [mode, setMode] = useState<'select' | 'comment'>('select');
   const [comments, setComments] = useState<Comment[]>([]);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -95,6 +98,12 @@ export function Canvas() {
   const panel = ui ? PANEL : 0;
   const [, tick] = useState(0);
   const drag = useRef<{ x: number; y: number } | null>(null);
+
+  const switchWorkspace = (next: 'design' | 'dev') => {
+    setWorkspace(next);
+    localStorage.setItem('design-board.workspace', next);
+    if (next === 'dev') setEdit(null);
+  };
 
   const say = (t: string, ms = 4000) => {
     setToast(t);
@@ -269,6 +278,11 @@ export function Canvas() {
       }
       // 单字母快捷键：按着 ⌘ / ⌃ / ⌥ 时不算（⌘C 是复制，不是批注）
       if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (e.shiftKey && e.key.toLowerCase() === 'd') {
+          e.preventDefault();
+          switchWorkspace(dev ? 'design' : 'dev');
+          return;
+        }
         if (e.key === 'c') setMode((m) => (m === 'comment' ? 'select' : 'comment'));
         if (e.key === 'v') setMode('select');
         if (e.key === 'p') startPresent();
@@ -280,6 +294,7 @@ export function Canvas() {
         setOpenPin(null);
       }
       if (e.key === 'z' && (e.metaKey || e.ctrlKey)) {
+        if (dev) return;
         e.preventDefault();
         undo();
       }
@@ -426,7 +441,7 @@ export function Canvas() {
   return (
     <div
       ref={ref}
-      className={`cv ${mode === 'comment' ? 'cv-comment' : ''} ${space ? 'cv-space' : ''} ${drag.current ? 'cv-drag' : ''}`}
+      className={`cv ${dev ? 'cv-dev' : ''} ${mode === 'comment' ? 'cv-comment' : ''} ${space ? 'cv-space' : ''} ${drag.current ? 'cv-drag' : ''}`}
       onPointerDown={onDown}
       onPointerMove={onMove}
       onPointerUp={onUp}
@@ -447,7 +462,7 @@ export function Canvas() {
                   if (el) frames.current.set(b.id, el);
                 }}
                 onClick={(e) => onFrameClick(b.id, e)}
-                onDoubleClick={(e) => mode === 'select' && startEdit(pickFrom(b.id, e))}
+                onDoubleClick={(e) => !dev && mode === 'select' && startEdit(pickFrom(b.id, e))}
                 onPointerMove={(e) => mode === 'select' && !space && setHover(pickFrom(b.id, e))}
                 onPointerLeave={() => setHover(null)}
               >
@@ -462,7 +477,7 @@ export function Canvas() {
                     </span>
                   </div>
                 )}
-                {alt &&
+                {(alt || dev) &&
                   selBox &&
                   hovBox &&
                   hover?.board === b.id &&
@@ -534,6 +549,7 @@ export function Canvas() {
           return f?.isConnected ? f : undefined; // 别的页面的画板没挂载
         }}
         selEl={sel?.el}
+        readOnly={dev}
         onPick={(board, el) => setSel({ board, el })}
         onHover={(board, el) => setHover(el ? { board, el } : null)}
         onMove={moveLayer}
@@ -542,7 +558,13 @@ export function Canvas() {
           setOpenPin(c.id);
         }}
       />}
-      {!ui ? null : sel && selBox ? (
+      {!ui ? null : dev ? (
+        sel && selBox ? (
+          <DevInspect board={sel.board} id={idOf(sel.el)} box={{ w: Math.round(selBox.w), h: Math.round(selBox.h) }} onGoto={selectNode} />
+        ) : (
+          <DevEmpty />
+        )
+      ) : sel && selBox ? (
         <Inspect board={sel.board} id={idOf(sel.el)} box={{ w: Math.round(selBox.w), h: Math.round(selBox.h) }} onSet={setProps} onEdit={() => startEdit(sel)} onGoto={selectNode} onOps={ops} />
       ) : (
         <aside className="cv-inspect cv-ui">
@@ -552,7 +574,7 @@ export function Canvas() {
             </span>
             <b>未选中元素</b>
             <span>点选画板里的图层，在这里改尺寸、布局、颜色和文字</span>
-            <span>双击文字直接改 · 按住 Alt 看间距</span>
+            <span>双击文字直接改 · 按住 Alt 看间距 · ⇧D 切 Dev 模式</span>
           </div>
         </aside>
       )}
@@ -585,6 +607,15 @@ export function Canvas() {
         <span className="cv-sep" />
         {Object.keys(themes).length > 0 && <ThemeMenu />}
         <ExportMenu page={page} onExport={doExport} />
+        <span className="cv-sep" />
+        <div className="cv-mode-switch" role="group" aria-label="切换 Design / Dev 模式">
+          <button type="button" className={!dev ? 'on' : ''} onClick={() => switchWorkspace('design')} title="Design 模式（编辑属性与布局 · ⇧D）">
+            <Icon name="pen" size={14} /> <span className="cv-label">Design</span>
+          </button>
+          <button type="button" className={dev ? 'on dev' : ''} onClick={() => switchWorkspace('dev')} title="Dev 模式（只读检查、CSS/Tailwind、自动测距 · ⇧D）">
+            <Icon name="code" size={14} /> <span className="cv-label">Dev</span>
+          </button>
+        </div>
       </div>
       </div>
 

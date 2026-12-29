@@ -14,7 +14,7 @@ type DesignInfo = { vars: PenDoc['vars']; themes: Themes; pages: { name: string;
 const nodes = new Map<string, PenNode>(); // 原始节点树
 const views = new Map<string, PenNode>(); // 展开实例后的，渲染、选中都用它
 const subs = new Set<() => void>();
-let vars: PenDoc['vars'] = {};
+export let vars: PenDoc['vars'] = {};
 /** 风格维度和当前预览的风格（按项目记在本机） */
 export let themes: Themes = {};
 export let theme: Theme = {};
@@ -77,6 +77,20 @@ function NodeBoard({ id }: { id: string }) {
 export const nodeOf = (board: string, id: string): PenNode | null => {
   const root = views.get(board);
   return root ? (find(root as N, id) as PenNode | null) : null;
+};
+/** 查找节点的父节点（Dev 模式推导 flex/定位布局用） */
+export const parentOfNode = (board: string, id: string): PenNode | null => {
+  const root = views.get(board);
+  if (!root || root.id === id) return null;
+  const walk = (n: PenNode): PenNode | null => {
+    for (const c of n.children ?? []) {
+      if (c.id === id) return n;
+      const hit = walk(c);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  return walk(root);
 };
 async function loadDesign(id: string): Promise<BoardDef[]> {
   images = new Proxy({}, { get: (_, f) => `/projects/${id}/${String(f)}` });

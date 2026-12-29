@@ -34,12 +34,13 @@ type Props = {
   root: Element;
   board: string;
   sel?: Element;
+  readOnly?: boolean;
   onPick: (board: string, el: HTMLElement) => void;
   onHover: (board: string, el: HTMLElement | null) => void;
   onMove: (a: Element, b: Element, where: Where) => void;
 };
 
-export function Layers({ root, board, sel, onPick, onHover, onMove }: Props) {
+export function Layers({ root, board, sel, readOnly, onPick, onHover, onMove }: Props) {
   const drag = useRef<{ el: Element; parent: Element } | null>(null);
   const [drop, setDrop] = useState<{ el: Element; where: Where } | null>(null);
   // 显示的图层可能跳过了外壳，真正要换位置的是父图层的直接子元素
@@ -78,12 +79,14 @@ export function Layers({ root, board, sel, onPick, onHover, onMove }: Props) {
         <div
           className={`cv-layer-row ${on ? 'on' : ''} ${drop?.el === el ? `drop-${drop.where}` : ''}`}
           style={{ paddingLeft: 8 + depth * 14 }}
-          draggable
+          draggable={!readOnly}
           onDragStart={(e) => {
+            if (readOnly) return;
             drag.current = { el, parent };
             e.dataTransfer.effectAllowed = 'move';
           }}
           onDragOver={(e) => {
+            if (readOnly) return;
             const d = drag.current;
             if (!d || d.el === el || d.el.contains(el)) return; // 不能拖进自己里面
             e.preventDefault();
@@ -95,6 +98,7 @@ export function Layers({ root, board, sel, onPick, onHover, onMove }: Props) {
           }}
           onDragLeave={() => setDrop(null)}
           onDrop={(e) => {
+            if (readOnly) return;
             e.preventDefault();
             const d = drag.current;
             if (d && drop) onMove(top(d.el, d.parent), drop.where === 'inside' ? el : top(el, parent), drop.where);

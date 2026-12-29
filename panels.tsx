@@ -186,6 +186,7 @@ export function Sidebar({
   onMove,
   onOpenComment,
   onSelectNode,
+  readOnly,
 }: {
   page: string;
   onPage: (g: string) => void;
@@ -199,6 +200,7 @@ export function Sidebar({
   onMove: (a: Element, b: Element, where: Where) => void;
   onOpenComment: (c: Comment) => void;
   onSelectNode: (id: string) => void;
+  readOnly?: boolean;
 }) {
   const [tab, setTab] = useState<'boards' | 'components' | 'comments' | 'history'>('boards');
   const comps = components();
@@ -277,7 +279,7 @@ export function Sidebar({
                     </span>
                     {noted([b.id]) && <span className="cv-dot" />}
                   </div>
-                  {isOpen && root && <Layers root={root} board={b.id} sel={current === b.id ? selEl : undefined} onPick={onPick} onHover={onHover} onMove={onMove} />}
+                  {isOpen && root && <Layers root={root} board={b.id} sel={current === b.id ? selEl : undefined} readOnly={readOnly} onPick={onPick} onHover={onHover} onMove={onMove} />}
                 </div>
               );
             })}

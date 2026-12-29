@@ -30,6 +30,10 @@ const FONT: Record<string, string> = {
 
 type Ctx = { doc: PenDoc; theme: Theme; images: Record<string, string> };
 
+export function resolveColor(c: unknown, vars: PenDoc['vars'], theme: Theme): string {
+  return color(c, { doc: { page: { id: 'page', type: 'page' }, vars }, theme, images: {} });
+}
+
 function color(c: unknown, ctx: Ctx): string {
   if (typeof c !== 'string') return 'transparent';
   if (c.includes('gradient(')) return c;
