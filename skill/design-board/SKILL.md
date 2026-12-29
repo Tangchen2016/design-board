@@ -35,6 +35,9 @@ const btn = I("card1", { type: "frame", layout: "horizontal", padding: [10, 20],
   children: [{ type: "text", content: "登录", fontSize: 14, fill: "#ffffff" }] })
 OPS
 dboard revert <项目> [历史id]             # 撤销自己刚才的改动
+dboard asset list|add|rm <项目> ...      # 管理项目图片资源（节点里写 "images/x.png"）
+dboard export-project <项目> [out.dboard] # 导出单项目 .dboard 文件
+dboard import-project <file.dboard>      # 导入单项目 .dboard 文件
 dboard open <项目> [画板或节点id]          # 让 app 跳过去给用户看
 ```
 

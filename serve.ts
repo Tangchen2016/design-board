@@ -1,13 +1,28 @@
-// 打包后的服务入口：纯 Node，不要 vite。静态页面在 web/（vite build 产物），接口同 server.ts
-// 用法：node server.mjs（在工具根目录下）
+// 打包后的服务入口：纯 Node，不要 vite。静态页面在 web/（vite build 产物），接口和图片路由同 server.ts
+// 用法：node --no-warnings=ExperimentalWarning server.mjs（在工具根目录下）
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, normalize } from 'node:path';
-import { PORT, routes, trusted } from './server';
+import { db } from './db';
+import { PORT, routes } from './server';
 import { ROOT } from './store';
 
+db(); // 启动时即初始化 SQLite 并完成首次迁移/模板引导
+
 const WEB = join(ROOT, 'web');
-const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.woff2': 'font/woff2' };
+const TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript',
+  '.css': 'text/css',
+  '.json': 'application/json',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.woff2': 'font/woff2',
+};
 
 /** 只认根目录下的文件，挡掉 ../ */
 const file = (base: string, path: string) => {
@@ -30,17 +45,14 @@ createServer((req, res) => {
       return h(req, res);
     }
   }
-  // 设计稿里的图片：/projects/<项目>/images/<文件>
-  const f = path.startsWith('/projects/') ? file(ROOT, path) : (file(WEB, path) ?? join(WEB, 'index.html'));
-  if (f && path.startsWith('/projects/') && !trusted(req)) {
-    res.statusCode = 403;
-    return res.end();
-  }
-  if (!f) {
+  const f = file(WEB, path) ?? join(WEB, 'index.html');
+  if (!f || !existsSync(f)) {
     res.statusCode = 404;
     return res.end();
   }
   res.setHeader('Content-Type', TYPES[extname(f)] ?? 'application/octet-stream');
   if (req.method === 'HEAD') return res.end();
-  createReadStream(f).on('error', () => res.destroy()).pipe(res);
+  createReadStream(f)
+    .on('error', () => res.destroy())
+    .pipe(res);
 }).listen(PORT, '127.0.0.1', () => console.log(`Design Board http://localhost:${PORT}`));

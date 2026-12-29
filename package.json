@@ -4,8 +4,8 @@
   "type": "module",
   "scripts": {
     "ops": "esbuild ops.ts --bundle --platform=node --format=esm --target=node22 --log-level=warning --outfile=app/.cache/ops.mjs",
-    "dev": "npm run ops && vite",
-    "test": "npm run ops && esbuild serve.ts --bundle --platform=node --format=esm --target=node22 --log-level=warning --outfile=app/.cache/server.mjs && node --test",
+    "dev": "npm run ops && NODE_OPTIONS=--no-warnings=ExperimentalWarning vite",
+    "test": "npm run ops && esbuild serve.ts --bundle --platform=node --format=esm --target=node22 --log-level=warning --outfile=app/.cache/server.mjs && NODE_OPTIONS=--no-warnings=ExperimentalWarning node --test",
     "app": "sh app/build.sh"
   },
   "dependencies": {

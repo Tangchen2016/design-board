@@ -1,8 +1,8 @@
-// 运行环境：工具在 app 里，设计稿在用户自己的目录里
+// 运行环境：工具在 app 里，设计稿数据库（design-board.db）在用户自己的目录里
 //   Design Board.app/Contents/Resources/tool   打包进来的工具（编译好的页面 web/、服务 server.mjs、dboard、skill），不带依赖
 //   ~/Library/Application Support/Design Board/runtime   工具的可写副本，服务在这里跑；版本变了才重新同步
 //   runtime/node   Node 不打进 app，首次启动从 nodejs.org 下载固定版本并校验 sha256
-//   runtime/projects → 设计稿目录（默认 ~/Design Board，设置里可换）
+//   DB_DATA_DIR    指向设计稿数据目录（默认 ~/Design Board，设置里可换），库文件为 <DB_DATA_DIR>/design-board.db
 import AppKit
 
 let home = NSHomeDirectory()
@@ -37,19 +37,10 @@ func prepare() -> Bool {
     sh("mkdir -p \(q(runtime)) && /usr/bin/rsync -a --delete --exclude /projects --exclude /shots --exclude /node \(q(bundled + "/")) \(q(runtime + "/"))")
     changed = true
   }
-  // 设计稿目录：第一次用就放一个示例项目和给 Agent 看的 AGENTS.md
+  // 设计稿数据目录：确保存在并放好给 Agent 看的 AGENTS.md；空目录由服务端自动初始化示例项目（旧目录则自动平滑迁移进 SQLite）
   let data = dataDir()
   try? fm.createDirectory(atPath: data, withIntermediateDirectories: true)
-  let hasProject = ((try? fm.contentsOfDirectory(atPath: data)) ?? []).contains { fm.fileExists(atPath: "\(data)/\($0)/project.json") }
-  if !hasProject { sh("cp -R \(q(runtime + "/template/example")) \(q(data + "/example"))") }
   if !fm.fileExists(atPath: "\(data)/AGENTS.md") { try? fm.copyItem(atPath: "\(runtime)/template/AGENTS.md", toPath: "\(data)/AGENTS.md") }
-  // runtime/projects 软链到设计稿目录
-  let link = "\(runtime)/projects"
-  if (try? fm.destinationOfSymbolicLink(atPath: link)) != data {
-    try? fm.removeItem(atPath: link)
-    try? fm.createSymbolicLink(atPath: link, withDestinationPath: data)
-    changed = true
-  }
   return changed
 }
 
@@ -103,7 +94,8 @@ func ensureServer(restart: Bool) {
   if restart { sh("/usr/sbin/lsof -ti tcp:5199 -sTCP:LISTEN | xargs kill 2>/dev/null; sleep 0.5") }
   if up() { return }
   let downloads = "\(home)/Downloads/Design Board"
-  sh("cd \(q(runtime)) && DB_SHOTS=\(q(downloads)) nohup ./node server.mjs > \(q(support + "/server.log")) 2>&1 &")
+  let data = dataDir()
+  sh("cd \(q(runtime)) && DB_APP=1 DB_DATA_DIR=\(q(data)) DB_SHOTS=\(q(downloads)) nohup ./node --no-warnings=ExperimentalWarning server.mjs > \(q(support + "/server.log")) 2>&1 &")
   for _ in 0..<60 where !up() { Thread.sleep(forTimeInterval: 0.5) }
 }
 
@@ -144,7 +136,8 @@ func pickDataDir(then: @escaping () -> Void) {
   let j = try! JSONSerialization.data(withJSONObject: ["projects": path], options: .prettyPrinted)
   fm.createFile(atPath: confFile, contents: j)
   serverQueue.async {
-    ensureServer(restart: prepare())
+    _ = prepare()
+    ensureServer(restart: true)
     DispatchQueue.main.async(execute: then)
   }
 }

@@ -9,24 +9,21 @@
 - `sh app/build.sh` 打包：原生外壳（`app/*.swift`）+ `vite build` 编译好的页面（`web/`）+ esbuild 打成单文件的服务（`serve.ts` → `server.mjs`，纯 Node）+ dboard / skill / 模板 → `Design Board.app/Contents/Resources/tool`。不带 node_modules，也不带 Node。
 - `sh app/dmg.sh` 出安装包 `dist/*.dmg`：Developer ID 签名；钥匙串里存了 `design-board` 公证凭据就自动公证。
 - app 首次启动从 nodejs.org 下载固定版本的 Node（版本和 sha256 写在 `app/runtime.swift`），放到 runtime/node。
-- app 启动时把 tool 同步到 `~/Library/Application Support/Design Board/runtime`（`.version` 变了才同步，并重启服务），`runtime/projects` 软链到设计稿目录（`config.json` 的 `projects`，默认 `~/Design Board`，设置里可换）。空目录会放入 `template/example` 示例项目和 `template/AGENTS.md`。
+- app 启动时把 tool 同步到 `~/Library/Application Support/Design Board/runtime`（`.version` 变了才同步，并重启服务），通过 `DB_DATA_DIR` 指向设计稿数据目录（`config.json` 的 `projects`，默认 `~/Design Board`，设置里可换），库文件为 `<DB_DATA_DIR>/design-board.db`（Node 22 原生 `node:sqlite`，WAL 模式）。空目录首次启动自动导入 `template/example`，旧 JSON 目录项目会自动平滑迁入数据库。
 - 截图、导出走 app 内置的截图服务（`app/shot.swift`，127.0.0.1:5198，后台 WKWebView 渲染）；没开 app 时退回本机 Chrome。
-- 开发：仓库里 `pnpm dev`（vite，接口由 `server.ts` 的 `designApi` 挂上；`projects/` 是本机的真实设计稿目录）；改完 `sh app/build.sh` 再重开 app 生效。
+- 开发：仓库里 `pnpm dev`（vite，接口由 `server.ts` 的 `designApi` 挂上；默认读写 `projects/design-board.db`）；改完 `sh app/build.sh` 再重开 app 生效。
 - 页面 ↔ 服务：页面每秒问一次 `/__poll` 拿改动通知，开发和打包后一样（不用 SSE：同域只有 6 条连接，窗口多了会卡死）。
-- 安全：`server.ts` 的 `use()` 统一查 Host / Origin / Sec-Fetch-Site，别的网站调不了接口；截图服务只认带 `X-Design-Board` 头的请求；操作脚本在受限子进程里跑（`ops.ts`，Node `--permission`，只能读本项目目录）。新接口都要走 `use()`。
-- 测试：`pnpm test`（起一份临时服务测来源校验、坏请求、脚本隔离、并发写入）。
+- 安全：`server.ts` 的 `use()` 统一查 Host / Origin / Sec-Fetch-Site，别的网站调不了接口；截图服务只认带 `X-Design-Board` 头的请求；操作脚本在受限子进程里跑（`ops.ts`，Node `--permission`，主进程传内存快照，零项目文件和数据库读权限）。新接口都要走 `use()`。
+- 测试：`pnpm test`（起一份临时服务测旧目录迁移、来源校验、坏请求、脚本隔离、并发写入、资源上传与 `.dboard` 导入导出）。
 
 ## 目录
 
 | 位置 | 是什么 |
 | --- | --- |
-| `projects/<id>/project.json` | 项目名（本机设计稿目录，app 里 config 指向这里） |
-| `projects/<id>/design.json` | 页面（`pages: [{ name, boards: [画板id] }]`，顺序即显示顺序）、变量（`vars`，节点里写 `$名字`，可按风格存多套值）、风格维度（`themes: { mode: ["light", "dark"] }`，第一个是默认） |
-| `projects/<id>/boards/<画板id>.json` | 一块画板的节点树（Pen 格式，渲染见 `pen-runtime.tsx`） |
-| `projects/<id>/images/` | 图片，节点里写 `images/x.png` |
-| `projects/<id>/.history.json` | 改动历史（app「历史」页签、`dboard history/revert`），存改到的文件的前后内容 |
-| `projects/<id>/comments.json` | 用户在 app 里留的批注：`{ board, x, y, text }`，坐标是画板内像素 |
-| `doc.ts` | 操作脚本（I / U / R / D / M / C / G / V / P / X / T）、结构校验、`dboard tree` 的输出 |
+| `<DB_DATA_DIR>/design-board.db` | 主 SQLite 数据库（`projects` / `boards` / `assets` / `comments` / `history` / `history_items`） |
+| `db.ts` | SQLite 存储层（`node:sqlite`）、Schema 建表、事务写入/回滚、`.dboard` 导入导出、旧目录无损迁移与反向导出 |
+| `doc.ts` | 纯内存操作脚本（I / U / R / D / M / C / G / V / P / X / T）、结构校验、`dboard tree` 的输出 |
+| `store.ts` | 唯一写入口（串行队列、渲染探针验证、探针失败事务回滚、历史裁剪） |
 | `components.ts` | 组件（`reusable: true`）和实例（`type: "ref"`）：展开实例（实例内 id 是 `实例id/组件内id`）、统计实例数；服务端和页面共用 |
 | `inspect.tsx` | 右侧属性面板，改动同样走操作脚本 |
 | `ui.css` | app 界面样式 |
@@ -38,7 +35,7 @@
 ```
 dboard projects / boards / tree / get / vars / components / shot / comments / history     查看
 dboard design <项目> -m "…" <<'OPS' … OPS                                     改（操作脚本）
-dboard revert / new-project / open / install / status
+dboard revert / new-project / asset / export-project / import-project / dump-dir / migrate / open / install / status
 ```
 跑 `dboard` 看完整用法。
 

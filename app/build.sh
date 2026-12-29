@@ -24,7 +24,7 @@ swiftc -O main.swift shot.swift runtime.swift splash.swift -o "$APP/Contents/Mac
 # 工具打进 app：编译好的页面 + 打成单文件的服务 + dboard/skill/模板；不带 node_modules，Node 首次启动再下载
 T="$APP/Contents/Resources/tool"
 cd ..
-npx vite build --logLevel warn
+NODE_OPTIONS=--no-warnings=ExperimentalWarning npx vite build --logLevel warn
 npx esbuild serve.ts --bundle --platform=node --format=esm --target=node22 --log-level=warning --outfile=app/.cache/server.mjs
 npm run --silent ops
 cd app

@@ -1,21 +1,15 @@
-// 图层格式（同 Pen）：design.json 记页面和变量，boards/<id>.json 是一块画板的节点树
+// 图层格式（同 Pen）：design 记页面和变量，boards 存每块画板的节点树（纯内存执行，无文件系统依赖）
 // 改动统一走操作脚本（同 Pen 的 batch_design）：I 插入、U 更新、R 替换、D 删除、M 移动、C 复制、G 读取、V 变量、P 页面
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { collect, expand, find, type Themes, uses } from './components';
-import type { Change } from './store';
+import type { OpChange } from './db';
 
 export type Node = { id: string; type: string; name?: string; children?: Node[]; [k: string]: unknown };
 export type Design = { vars?: Record<string, { type: string; value: unknown }>; themes?: Themes; pages: { name: string; boards: string[] }[] };
+export type ProjectSnapshot = { design: Design; boards: Record<string, Node> };
 
 const TYPES = new Set(['frame', 'text', 'rectangle', 'ellipse', 'path', 'svg', 'ref']);
 const SIZE = (v: unknown) => v === undefined || typeof v === 'number' || v === 'fit_content' || v === 'fill_container';
-
-export const isDoc = (dir: string) => existsSync(join(dir, 'design.json'));
-export const readDesign = (dir: string): Design => JSON.parse(readFileSync(join(dir, 'design.json'), 'utf8'));
-export const readBoard = (dir: string, id: string): Node => JSON.parse(readFileSync(join(dir, 'boards', `${id}.json`), 'utf8'));
-const dump = (v: unknown) => `${JSON.stringify(v, null, 1)}\n`;
 
 /** 结构校验：类型、尺寸取值、children 只在 frame 上、id 不重复；all 是整个项目的画板，用来查实例引用的组件 */
 export function validate(boards: Node[], all: Node[] = boards) {
@@ -52,11 +46,19 @@ export function validate(boards: Node[], all: Node[] = boards) {
   return errs;
 }
 
-/** 在项目上跑一段操作脚本，返回要写的文件和改到的画板 */
-export function runOps(dir: string, code: string) {
-  const design = readDesign(dir);
+/** 在项目快照上跑一段操作脚本（纯内存），返回结构化变更和改到的画板 */
+export function runOps(snapshot: ProjectSnapshot, code: string) {
+  const design = structuredClone(snapshot.design);
   const boards = new Map<string, Node>();
-  for (const pg of design.pages) for (const b of pg.boards) if (existsSync(join(dir, 'boards', `${b}.json`))) boards.set(b, readBoard(dir, b));
+  const initialBoards = new Set<string>();
+  for (const pg of design.pages) {
+    for (const b of pg.boards) {
+      if (snapshot.boards[b]) {
+        boards.set(b, structuredClone(snapshot.boards[b]));
+        initialBoards.add(b);
+      }
+    }
+  }
   const byId = new Map<string, Node>();
   const parentOf = new Map<string, Node | null>();
   const boardOf = new Map<string, string>();
@@ -298,10 +300,10 @@ export function runOps(dir: string, code: string) {
       if (typeof v.type !== 'string') errs.push(`V：${k} 缺少 type`);
       if (Array.isArray(v.value) ? !v.value.length || !v.value.every((x) => isMap(x) && 'value' in x) : !['string', 'number', 'boolean'].includes(typeof v.value)) errs.push(`V：${k} 的 value 只能是单个值，或 [{ value, theme }]`);
     }
-  const changes: Change[] = [
-    ...list.map((b) => ({ path: `boards/${b}.json`, content: dump(boards.get(b)) })),
-    ...[...removed].map((b) => ({ path: `boards/${b}.json`, content: null })),
-    ...(designChanged || list.some((b) => !existsSync(join(dir, 'boards', `${b}.json`))) ? [{ path: 'design.json', content: dump(design) }] : []),
+  const changes: OpChange[] = [
+    ...list.map((b) => ({ kind: 'board' as const, id: b, content: boards.get(b) as Node })),
+    ...[...removed].map((b) => ({ kind: 'board' as const, id: b, content: null })),
+    ...(designChanged || list.some((b) => !initialBoards.has(b)) ? [{ kind: 'design' as const, content: design }] : []),
   ];
   // 受影响的画板只校验不重写：页面每次刷新都会重新展开实例
   return { changes, boards: list, errs, log: out };

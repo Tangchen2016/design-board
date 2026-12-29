@@ -56,17 +56,17 @@ flowchart LR
   WebUI <-->|"HTTP /__api & /__poll (5199)"| Server["本地服务 server.ts / server.mjs<br/>(来源校验 + 串行写入队列)"]
   CLI <-->|"HTTP /__api (5199)"| Server
 
-  Server -->|"受限子进程<br/>node --permission"| Ops["ops.ts / doc.ts<br/>(执行操作脚本 + 结构校验)"]
-  Server -->|"原子写入 & 历史回滚"| Store["store.ts<br/>(projects/ 设计稿目录)"]
+  Server -->|"查库快照 & 事务写回"| DB["db.ts (node:sqlite)<br/>design-board.db (WAL)"]
+  Server -->|"受限子进程<br/>node --permission (零项目文件读权限)"| Ops["ops.ts / doc.ts<br/>(纯内存执行 + 结构校验)"]
   Server -->|"渲染探针 / 截图<br/>X-Design-Board (5198)"| Shot["app/shot.swift<br/>(内置 WKWebView 截图服务)"]
 ```
 
 每次通过 `dboard design` 或右侧属性面板写入时，链路如下：
 
-1. **隔离执行**：操作脚本在独立的受限 Node 子进程（`--permission`）中运行，只能读取当前项目目录，禁止写盘或拉起子进程。
-2. **结构校验**：`doc.ts` 校验节点树结构、组件引用完整性、变量与主题合法性；单段脚本要么全部生效，要么整体失败。
-3. **渲染校验**：`store.ts` 写入变更后调用内置截图服务对受影响画板做渲染探针检查，若渲染异常则自动回滚为修改前状态。
-4. **历史与推送**：校验通过后将变更前后的文件内容写入 `.history.json`，并通过 `/__poll` 通知所有已打开的窗口刷新并高亮定位。
+1. **隔离执行**：主进程从 SQLite 取出内存快照传给受限 Node 子进程（`--permission`）；子进程**零项目文件读权限**，不能读写数据库或拉起子进程。
+2. **结构校验**：`doc.ts` 纯内存校验节点树结构、组件引用完整性、变量与主题合法性；单段脚本要么全部生效，要么整体失败。
+3. **事务写入 + 渲染校验**：`store.ts` 在单次 SQLite 事务内写入变更与历史快照，随后调用内置截图服务对受影响画板做渲染探针检查；若渲染异常则在事务内自动还原并撤销该条历史。
+4. **清理与推送**：校验通过后按项目裁剪保留最新 100 条历史，并通过 `/__poll` 通知所有已打开的窗口刷新并高亮定位。
 
 ---
 
@@ -177,6 +177,15 @@ OPS
 dboard revert <项目> [历史id]                   # 撤销最近一次或回退到指定历史之前
 dboard new-project <id> [名称]                 # 创建新项目
 
+# ── 资源管理与单项目导入导出 ──────────────────────────────────
+dboard asset list <项目>                       # 查看项目图片资源
+dboard asset add <项目> <本地文件> [images/目标名]   # 上传图片到项目资源表
+dboard asset rm <项目> <images/文件名>          # 删除项目图片资源
+dboard export-project <项目> [out.dboard]       # 导出独立 .dboard 单文件（标准 SQLite）
+dboard import-project <file.dboard> [--id 新id] [--overwrite]   # 导入 .dboard 文件
+dboard dump-dir <项目> <输出目录>               # 双向导出为 JSON 目录结构
+dboard migrate <旧目录> [--id 新id] [--overwrite]   # 迁移旧 JSON 目录项目到 SQLite
+
 # ── App 联动与环境管理 ────────────────────────────────────────
 dboard open <项目> [画板或节点id]               # 唤起 App 并聚焦到指定画板或节点
 dboard install                                 # 安装 dboard 命令与各 Agent Skill
@@ -241,32 +250,31 @@ OPS
 
 ---
 
-## 设计稿格式与数据目录
+## 数据存储与目录结构
 
-### 单个设计稿项目目录
+Design Board 使用 **Node 22 原生 `node:sqlite`（零外部依赖）**，以单工作区数据库 `design-board.db`（WAL 模式）存储全部项目数据，同时支持导出/导入单项目 `.dboard` 文件（同 Schema 独立 SQLite）或双向还原为 JSON 目录。
 
-```text
-<projects>/<project-id>/
-├── project.json          # 项目元信息（{ "name": "项目名" }）
-├── design.json           # 页面编排（pages）、设计变量（vars）、风格维度（themes）
-├── boards/
-│   └── <board-id>.json   # 单块画板的完整节点树（顶层为固定宽高的 frame）
-├── images/               # 本地图片资源（节点中以 "images/x.png" 引用）
-├── comments.json         # 用户在画布留下的批注（{ id, board, x, y, text, at }）
-└── .history.json         # 改动历史（不纳入 git 追踪，记录前后文件内容快照）
-```
+### SQLite 表结构（`design-board.db`）
+
+| 表名 | 用途 |
+| --- | --- |
+| `projects` | 项目名称、页面编排（`pages_json`）、变量（`vars_json`）与风格维度（`themes_json`） |
+| `boards` | 画板节点树（`tree_json`），并冗余 `name` / `width` / `height` 标量列实现亚毫秒级列表查询 |
+| `assets` | 项目图片资源（`BLOB`、`mime`、`size`、`sha256`），HTTP 响应附带 `ETag` / 304 缓存 |
+| `comments` | 画布批注与像素坐标 |
+| `history` / `history_items` | 改动历史主表（项目内单调 `seq`）与快照明细表（每项目保留最新 100 条） |
 
 ### 运行态路径（打包 App）
 
 | 路径 | 用途 |
 | --- | --- |
 | `~/Applications/Design Board.app` | macOS 原生应用本体 |
-| `~/Library/Application Support/Design Board/config.json` | 配置文件（记录自定义设计稿目录路径） |
-| `~/Library/Application Support/Design Board/runtime/` | 同步后的运行目录、下载的 `node` 二进制与 `projects` 软链 |
-| `~/Design Board/` | 默认设计稿目录（可在设置中更改，首次启动自动生成 `example` 与 `AGENTS.md`） |
+| `~/Library/Application Support/Design Board/config.json` | 配置文件（记录自定义设计稿数据目录路径） |
+| `~/Library/Application Support/Design Board/runtime/` | 同步后的运行目录与自动下载校验的 `node` 二进制 |
+| `~/Design Board/design-board.db` | 默认工作区数据库（可在设置中更改数据目录；旧目录项目首次启动会自动无损迁移） |
 | `~/Downloads/Design Board/` | App 内导出 PNG 的默认保存目录 |
 
-> 仓库仅包含工具代码与默认示例模板 [`template/example/`](template/example/)，本地 `projects/` 目录已加入 `.gitignore` 不会上传。开发模式下首次启动会自动用示例模板初始化本地 `projects/example/`。
+> 仓库仅包含工具代码与默认示例模板 [`template/example/`](template/example/)，本地 `projects/` 目录已加入 `.gitignore` 不会上传。开发模式下首次启动会自动用示例模板初始化 `projects/design-board.db`（若已有旧目录项目则自动无损迁入）。
 
 ---
 
@@ -307,9 +315,10 @@ OPS
 | `app/shot.swift` | 内置截图与渲染校验服务（`127.0.0.1:5198`，后台无头 `WKWebView`） |
 | `app/splash.swift` / `app/icon.swift` | 启动进度页与代码生成应用图标 |
 | `app/build.sh` / `app/dmg.sh` | App 构建脚本与签名/公证 DMG 打包脚本 |
-| `server.ts` / `serve.ts` | 本地 HTTP 接口（`5199`）、来源校验、受限脚本调度与 `/__poll` 变更通知 |
-| `store.ts` | 唯一写入口：串行队列、渲染探针验证、原子回滚与 `.history.json` 历史管理 |
-| `doc.ts` / `ops.ts` | 操作脚本引擎（`I/U/R/D/M/C/G/V/P/X/T`）、结构校验与受限子进程入口 |
+| `db.ts` | 基于 Node 22 原生 `node:sqlite` 的存储层（6 张 STRICT 表、WAL 事务、`.dboard` 导入导出与旧目录无损迁移） |
+| `server.ts` / `serve.ts` | 本地 HTTP 接口（`5199`）、图片资源 ETag 服务、来源校验、受限脚本调度与 `/__poll` 变更通知 |
+| `store.ts` | 唯一写入口：串行队列、事务写入、渲染探针验证与自动回滚 |
+| `doc.ts` / `ops.ts` | 纯内存操作脚本引擎（`I/U/R/D/M/C/G/V/P/X/T`）、结构校验与受限子进程入口 |
 | `components.ts` | 组件收集、实例展开（`实例id/组件内id`）与引用统计（前后端共用） |
 | `pen-runtime.tsx` | Pen 节点树到 React DOM 的渲染引擎（含变量与多主题解析） |
 | `canvas.tsx` / `layers.tsx` / `inspect.tsx` | 无限画布交互、图层树、右侧属性检查面板 |
@@ -323,7 +332,7 @@ OPS
 ## 安全与稳定性设计
 
 - **跨站与 DNS Rebinding 防护**：`server.ts` 所有接口统一经 `use()` 校验 `Host`、`Origin` 与 `Sec-Fetch-Site`，拒绝任意第三方网页发起的跨站请求；内置截图服务强制要求自定义请求头 `X-Design-Board`。
-- **操作脚本权限沙箱**：不依赖不具备安全边界的纯 `node:vm`，而是将脚本放入 `node --permission` 独立子进程，仅授予当前项目目录只读权限并设置 10 秒超时强杀，从系统层阻止写文件、执行命令和跨项目读取；返回结果亦仅接受符合白名单路径的变更。
+- **操作脚本权限沙箱**：不依赖不具备安全边界的纯 `node:vm`，而是由主进程将内存快照传入 `node --permission` 独立子进程，子进程仅允许读取 `ops.mjs` 本身（**零项目文件与数据库读权限**）并设置 10 秒超时强杀，从系统层阻止写文件、执行命令和读取任何用户数据；返回结果亦仅接受严格校验后的结构化变更。
 - **并发与容错**：服务端通过串行锁（`serial`）排队处理写入，避免多个 Agent 并发修改互相覆盖；任何畸形 JSON 或损坏数据仅返回 4xx/5xx，不会导致常驻服务崩溃。
 - **短轮询代替 SSE**：页面与服务采用每秒 `/__poll` 增量拉取变更事件，避免浏览器/WebView 同域 6 条长连接限制导致多窗口卡死。
 
